@@ -11,6 +11,9 @@
 // Cles UserDefaults prefixees "v4." pour ne jamais collisionner avec V1/V2/V3.
 
 import AppKit
+import ApplicationServices
+import Carbon
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -682,6 +685,7 @@ enum UI {
         let button = NSButton(title: " " + title, target: target, action: action)
         button.bezelStyle = .rounded
         button.controlSize = .regular
+        button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         if let image = symbol(name, description: title) {
             button.image = image
             button.imagePosition = .imageLeading
@@ -705,6 +709,40 @@ enum UI {
         return field
     }
 
+    static func caption(_ text: String) -> NSTextField {
+        let field = label(text, bold: false, size: 11, color: .secondaryLabelColor)
+        field.lineBreakMode = .byTruncatingTail
+        return field
+    }
+
+    static func panel(_ views: [NSView], spacing: CGFloat = 10, insets: NSEdgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)) -> NSView {
+        let box = NSBox()
+        box.boxType = .custom
+        box.borderWidth = 1
+        box.borderColor = NSColor.separatorColor.withAlphaComponent(0.70)
+        box.fillColor = NSColor.controlBackgroundColor.withAlphaComponent(0.62)
+        box.cornerRadius = 8
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        stack.edgeInsets = insets
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(stack)
+        for view in views {
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: box.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor)
+        ])
+        return box
+    }
+
     static func sectionHeader(_ text: String) -> NSTextField {
         let field = NSTextField(labelWithString: text.uppercased())
         field.font = NSFont.systemFont(ofSize: 11, weight: .bold)
@@ -721,21 +759,202 @@ enum UI {
 
 // MARK: - Fenetre principale
 
-final class MainWindowController: NSObject, NSWindowDelegate {
+enum SidebarSection: String, CaseIterable {
+    case today = "Aujourd'hui"
+    case capture = "Capture"
+    case shortcuts = "Raccourcis clavier"
+    case sorting = "Tri"
+    case search = "Recherche"
+    case shorty = "Raccourcis .app"
+    case prompts = "Prompts"
+    case rules = "Regles"
+    case diagnostic = "Diagnostic"
+    case settings = "Reglages"
+
+    var symbol: String {
+        switch self {
+        case .today: return "calendar"
+        case .capture: return "tray.and.arrow.down"
+        case .shortcuts: return "keyboard"
+        case .sorting: return "arrow.up.arrow.down"
+        case .search: return "magnifyingglass"
+        case .shorty: return "app.badge"
+        case .prompts: return "text.badge.plus"
+        case .rules: return "slider.horizontal.3"
+        case .diagnostic: return "stethoscope"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+struct CaptureSlot {
+    let index: Int
+    var enabled: Bool
+    var shortcut: String
+    var keyCode: UInt32
+    var carbonModifiers: UInt32
+    var output: String
+    var target: String
+    var tags: String
+
+    static func key(_ index: Int, _ suffix: String) -> String {
+        "v4.shortcutSlot\(index).\(suffix)"
+    }
+
+    static func defaults() -> [CaptureSlot] {
+        (1...10).map { index in
+            let keyCode = defaultKeyCode(for: index)
+            let carbonModifiers = storedUInt32(key(index, "modifiers")) ?? UInt32(controlKey | optionKey | cmdKey)
+            let enabled = UserDefaults.standard.object(forKey: key(index, "enabled")) as? Bool ?? (index == 1)
+            let storedKeyCode = storedUInt32(key(index, "keyCode")) ?? keyCode
+            let output = UserDefaults.standard.string(forKey: key(index, "output")) ?? (index == 1 ? "NotePlan Today" : "NotePlan Note")
+            let target = UserDefaults.standard.string(forKey: key(index, "target")) ?? (index == 1 ? "Aujourd'hui" : "Raccourci standard")
+            let tags = UserDefaults.standard.string(forKey: key(index, "tags")) ?? (index == 1 ? "#capture" : "")
+            return CaptureSlot(
+                index: index,
+                enabled: enabled,
+                shortcut: shortcutDisplay(keyCode: storedKeyCode, modifiers: carbonModifiers),
+                keyCode: storedKeyCode,
+                carbonModifiers: carbonModifiers,
+                output: output,
+                target: target,
+                tags: tags
+            )
+        }
+    }
+
+    static func parseShortcut(_ raw: String) -> (keyCode: UInt32, modifiers: UInt32)? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let digit = text.last(where: { $0 >= "0" && $0 <= "9" }) else { return nil }
+        let keyCode: UInt32
+        switch digit {
+        case "0": keyCode = UInt32(kVK_ANSI_0)
+        case "1": keyCode = UInt32(kVK_ANSI_1)
+        case "2": keyCode = UInt32(kVK_ANSI_2)
+        case "3": keyCode = UInt32(kVK_ANSI_3)
+        case "4": keyCode = UInt32(kVK_ANSI_4)
+        case "5": keyCode = UInt32(kVK_ANSI_5)
+        case "6": keyCode = UInt32(kVK_ANSI_6)
+        case "7": keyCode = UInt32(kVK_ANSI_7)
+        case "8": keyCode = UInt32(kVK_ANSI_8)
+        case "9": keyCode = UInt32(kVK_ANSI_9)
+        default: return nil
+        }
+
+        let lower = text.lowercased()
+        var modifiers: UInt32 = 0
+        if text.contains("⌃") || text.contains("^") || lower.contains("ctrl") || lower.contains("control") {
+            modifiers |= UInt32(controlKey)
+        }
+        if text.contains("⌥") || lower.contains("alt") || lower.contains("option") {
+            modifiers |= UInt32(optionKey)
+        }
+        if text.contains("⇧") || lower.contains("shift") {
+            modifiers |= UInt32(shiftKey)
+        }
+        if text.contains("⌘") || lower.contains("cmd") || lower.contains("command") {
+            modifiers |= UInt32(cmdKey)
+        }
+        guard modifiers != 0 else { return nil }
+        return (keyCode, modifiers)
+    }
+
+    private static func storedUInt32(_ key: String) -> UInt32? {
+        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        return UInt32(UserDefaults.standard.integer(forKey: key))
+    }
+
+    static func registrationStatus(for index: Int) -> String {
+        UserDefaults.standard.string(forKey: key(index, "registrationStatus")) ?? "non teste"
+    }
+
+    static func setRegistrationStatus(_ value: String, for index: Int) {
+        UserDefaults.standard.set(value, forKey: key(index, "registrationStatus"))
+    }
+
+    private static func defaultKeyCode(for index: Int) -> UInt32 {
+        switch index {
+        case 1: return UInt32(kVK_ANSI_1)
+        case 2: return UInt32(kVK_ANSI_2)
+        case 3: return UInt32(kVK_ANSI_3)
+        case 4: return UInt32(kVK_ANSI_4)
+        case 5: return UInt32(kVK_ANSI_5)
+        case 6: return UInt32(kVK_ANSI_6)
+        case 7: return UInt32(kVK_ANSI_7)
+        case 8: return UInt32(kVK_ANSI_8)
+        case 9: return UInt32(kVK_ANSI_9)
+        default: return UInt32(kVK_ANSI_0)
+        }
+    }
+
+    private static func shortcutDisplay(keyCode: UInt32, modifiers: UInt32) -> String {
+        var parts: [String] = []
+        if modifiers & UInt32(controlKey) != 0 { parts.append("⌃") }
+        if modifiers & UInt32(optionKey) != 0 { parts.append("⌥") }
+        if modifiers & UInt32(shiftKey) != 0 { parts.append("⇧") }
+        if modifiers & UInt32(cmdKey) != 0 { parts.append("⌘") }
+        switch Int(keyCode) {
+        case kVK_ANSI_0: parts.append("0")
+        case kVK_ANSI_1: parts.append("1")
+        case kVK_ANSI_2: parts.append("2")
+        case kVK_ANSI_3: parts.append("3")
+        case kVK_ANSI_4: parts.append("4")
+        case kVK_ANSI_5: parts.append("5")
+        case kVK_ANSI_6: parts.append("6")
+        case kVK_ANSI_7: parts.append("7")
+        case kVK_ANSI_8: parts.append("8")
+        case kVK_ANSI_9: parts.append("9")
+        default: parts.append("#\(keyCode)")
+        }
+        return parts.joined()
+    }
+}
+
+extension Notification.Name {
+    static let v4ShortcutSettingsChanged = Notification.Name("local.codex.notedroppy.v4.shortcutSettingsChanged")
+}
+
+private enum PrimaryTab: Int {
+    case capture = 0
+    case shortcuts = 1
+    case commander = 2
+}
+
+final class SlotTextField: NSTextField {
+    var slotRow = 0
+    var slotSuffix = ""
+}
+
+final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     let window: NSWindow
+
+    private enum ToolbarID {
+        static let main = NSToolbar.Identifier("local.codex.notedroppy.v4.toolbar")
+        static let capture = NSToolbarItem.Identifier("capture")
+        static let today = NSToolbarItem.Identifier("today")
+        static let save = NSToolbarItem.Identifier("save")
+        static let search = NSToolbarItem.Identifier("search")
+    }
 
     private let rootField = NSTextField(string: "")
     private let fileField = NSTextField(labelWithString: "-")
     private let statusLabel = UI.label("Pret.", size: 11, color: .secondaryLabelColor)
     private let editor = NSTextView()
-    private let scroll = NSScrollView()
+    private let editorScroll = NSScrollView()
+    private let sidebarStack = NSStackView()
+    private let contentHost = NSView()
+    private let sectionTitle = UI.label("", bold: true, size: 18)
+    private let captureTable = NSTableView()
+    private let primaryTabs = NSSegmentedControl(labels: ["Capture", "Raccourcis", "Commander"], trackingMode: .selectOne, target: nil, action: nil)
 
     private var currentNoteURL: URL?
-    private var functionsController: FunctionsWindowController?
+    private var selectedSection: SidebarSection = .capture
+    private var sidebarButtons: [SidebarSection: NSButton] = [:]
+    private var captureSlots = CaptureSlot.defaults()
 
     override init() {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -743,24 +962,155 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         super.init()
 
         window.title = "\(V4.displayName) — \(V4.version) (\(V4.build))"
+        window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
         window.delegate = self
         window.isRestorable = false
         // Sans ceci, fermer la fenetre libere l'objet NSWindow et toute reouverture plante.
         window.isReleasedWhenClosed = false
-        window.center()
+        window.minSize = NSSize(width: 1120, height: 720)
+        centerOnVisibleScreen()
         Log.write("PHASE buildLayout debut")
         buildLayout()
+        buildToolbar()
         Log.write("PHASE buildLayout fin")
         refreshRootField()
         Log.write("PHASE dossier NotePlan resolu")
     }
 
+    private func centerOnVisibleScreen() {
+        let screen = NSScreen.screens.first { $0.visibleFrame.origin.x >= 0 && $0.visibleFrame.origin.y >= 0 }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let frame = screen?.visibleFrame else {
+            window.center()
+            return
+        }
+        var windowFrame = window.frame
+        windowFrame.origin.x = frame.midX - windowFrame.width / 2
+        windowFrame.origin.y = frame.midY - windowFrame.height / 2
+        window.setFrame(windowFrame, display: false)
+    }
+
     // MARK: Construction
 
     private func buildLayout() {
-        let content = NSView()
+        let content = NSVisualEffectView()
+        content.material = .underWindowBackground
+        content.blendingMode = .withinWindow
+        content.state = .active
+        content.translatesAutoresizingMaskIntoConstraints = false
 
-        // Ligne 1 : dossier NotePlan
+        primaryTabs.target = self
+        primaryTabs.action = #selector(selectPrimaryTabFromControl(_:))
+        primaryTabs.segmentStyle = .rounded
+        primaryTabs.controlSize = .large
+        primaryTabs.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        primaryTabs.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(primaryTabs)
+        content.addSubview(contentHost)
+        contentHost.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            primaryTabs.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            primaryTabs.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            primaryTabs.widthAnchor.constraint(equalToConstant: 310),
+            primaryTabs.heightAnchor.constraint(equalToConstant: 34),
+            contentHost.topAnchor.constraint(equalTo: primaryTabs.bottomAnchor, constant: 12),
+            contentHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+
+        window.contentView = content
+        selectPrimaryTab(.capture)
+    }
+
+    private func buildToolbar() {
+        window.toolbar = nil
+    }
+
+    private func buildSidebar() -> NSView {
+        let sidebar = NSVisualEffectView()
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .behindWindow
+        sidebar.state = .active
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+
+        sidebarStack.orientation = .vertical
+        sidebarStack.alignment = .leading
+        sidebarStack.spacing = 5
+        sidebarStack.edgeInsets = NSEdgeInsets(top: 18, left: 12, bottom: 14, right: 12)
+        sidebarStack.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(sidebarStack)
+
+        let title = UI.label(V4.displayName, bold: true, size: 16)
+        sidebarStack.addArrangedSubview(title)
+        let subtitle = UI.caption("capture locale · NotePlan")
+        sidebarStack.addArrangedSubview(subtitle)
+        sidebarStack.setCustomSpacing(14, after: subtitle)
+
+        for section in SidebarSection.allCases {
+            let button = NSButton(title: section.rawValue, target: self, action: #selector(selectSidebarSection(_:)))
+            button.bezelStyle = .regularSquare
+            button.isBordered = false
+            button.alignment = .left
+            button.tag = SidebarSection.allCases.firstIndex(of: section) ?? 0
+            button.image = UI.symbol(section.symbol, description: section.rawValue)
+            button.imagePosition = .imageLeading
+            button.contentTintColor = .labelColor
+            button.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 206).isActive = true
+            sidebarStack.addArrangedSubview(button)
+            sidebarButtons[section] = button
+        }
+
+        sidebarStack.addArrangedSubview(NSView())
+        let build = UI.caption("v\(V4.version) (\(V4.build))")
+        sidebarStack.addArrangedSubview(build)
+
+        NSLayoutConstraint.activate([
+            sidebarStack.topAnchor.constraint(equalTo: sidebar.topAnchor),
+            sidebarStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+            sidebarStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            sidebarStack.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor)
+        ])
+        return sidebar
+    }
+
+    private func basePage(title: String, views: [NSView]) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 18, right: 24)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        if !title.isEmpty {
+            sectionTitle.stringValue = title
+            sectionTitle.font = NSFont.systemFont(ofSize: 22, weight: .semibold)
+            stack.addArrangedSubview(sectionTitle)
+        }
+        for view in views {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48).isActive = true
+        }
+
+        let root = NSView()
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: root.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor)
+        ])
+        return root
+    }
+
+    private func buildTodayPage() -> NSView {
+        let content = NSView()
         rootField.placeholderString = "Chemin du dossier NotePlan (contient Calendar/ et Notes/)"
         rootField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         rootField.target = self
@@ -796,9 +1146,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             UI.button("Charger", symbol: "arrow.down.doc", target: self, action: #selector(loadFile)),
             UI.button("Aujourd'hui", symbol: "calendar", target: self, action: #selector(loadToday)),
             UI.button("Sauvegarder", symbol: "square.and.arrow.down", target: self, action: #selector(saveFile)),
-            UI.button("Recherche", symbol: "magnifyingglass", target: self, action: #selector(searchNotes)),
-            NSView(),
-            UI.greenButton("FONCTIONS", symbol: "square.grid.2x2.fill", target: self, action: #selector(openFunctions))
+            UI.button("Recherche", symbol: "magnifyingglass", target: self, action: #selector(searchNotes))
         ])
         actionRow.orientation = .horizontal
         actionRow.spacing = 8
@@ -815,12 +1163,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         editor.textContainer?.widthTracksTextView = true
         editor.allowsUndo = true
 
-        scroll.documentView = editor
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
+        editorScroll.documentView = editor
+        editorScroll.hasVerticalScroller = true
+        editorScroll.borderType = .bezelBorder
+        editorScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [rootRow, fileRow, actionRow, UI.separator(), scroll, statusLabel])
+        let stack = NSStackView(views: [rootRow, fileRow, actionRow, UI.separator(), editorScroll, statusLabel])
         stack.orientation = .vertical
         stack.spacing = 10
         stack.alignment = .leading
@@ -836,11 +1184,184 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             rootRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
             fileRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
             actionRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 380)
+            editorScroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
+            editorScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 420)
         ])
 
-        window.contentView = content
+        return content
+    }
+
+    private func buildCapturePage() -> NSView {
+        captureSlots = CaptureSlot.defaults()
+        let appIcon = NSImageView()
+        appIcon.image = NSApp.applicationIconImage
+        appIcon.imageScaling = .scaleProportionallyUpOrDown
+        appIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            appIcon.widthAnchor.constraint(equalToConstant: 48),
+            appIcon.heightAnchor.constraint(equalToConstant: 48)
+        ])
+        let brandTitle = UI.label("Note Droopy", bold: true, size: 22)
+        let brandCopy = UI.label("Time is precious.\nSpend it with those you love", bold: true, size: 13, color: .secondaryLabelColor)
+        brandCopy.lineBreakMode = .byWordWrapping
+        let brandText = NSStackView(views: [brandTitle, brandCopy])
+        brandText.orientation = .horizontal
+        brandText.alignment = .centerY
+        brandText.spacing = 18
+        let brand = NSStackView(views: [appIcon, brandText])
+        brand.orientation = .horizontal
+        brand.alignment = .centerY
+        brand.spacing = 20
+
+        let variables = UI.label("Variables : $date, $day, $time, $datetime, $month, $year", bold: true, size: 13, color: .systemBlue)
+        let activeCount = captureSlots.filter(\.enabled).count
+        let registeredCount = captureSlots.filter { $0.enabled && CaptureSlot.registrationStatus(for: $0.index) == "enregistre" }.count
+        let summary = NSStackView(views: [
+            metricPill("Slots", "\(captureSlots.count)", .systemBlue),
+            metricPill("Actifs", "\(activeCount)", .systemGreen),
+            metricPill("Hotkeys", "\(registeredCount)/\(activeCount)", registeredCount == activeCount ? .systemGreen : .systemOrange),
+            NSView(),
+            UI.caption("Edition directe : sortie, cible, tags. Raccourci via bouton.")
+        ])
+        summary.orientation = .horizontal
+        summary.alignment = .centerY
+        summary.spacing = 8
+
+        let tools = NSStackView(views: [
+            UI.button("Variables", symbol: "dollarsign.circle", target: self, action: #selector(showVariables)),
+            UI.button("Source web", symbol: "safari", target: self, action: #selector(testCapture)),
+            UI.button("Source fichier", symbol: "doc", target: self, action: #selector(loadFile)),
+            UI.button("Ajouter tokens", symbol: "plus.circle", target: self, action: #selector(showTokens)),
+            UI.button("Reappliquer", symbol: "arrow.clockwise", target: self, action: #selector(testCapture)),
+            NSView(),
+            UI.greenButton("Capturer", symbol: "tray.and.arrow.down.fill", target: self, action: #selector(captureToToday))
+        ])
+        tools.orientation = .horizontal
+        tools.spacing = 8
+        tools.distribution = .fill
+
+        captureTable.headerView = NSTableHeaderView()
+        captureTable.rowHeight = 38
+        captureTable.usesAlternatingRowBackgroundColors = true
+        captureTable.delegate = self
+        captureTable.dataSource = self
+        captureTable.allowsColumnResizing = true
+        captureTable.allowsMultipleSelection = false
+        captureTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        if captureTable.tableColumns.isEmpty {
+            addColumn("active", "Actif", 58)
+            addColumn("shortcut", "Raccourci", 112)
+            addColumn("output", "Sortie", 170)
+            addColumn("target", "Cible", 228)
+            addColumn("tags", "Tag & Config", 286)
+            addColumn("add", "+", 46)
+        }
+
+        let tableScroll = NSScrollView()
+        tableScroll.documentView = captureTable
+        tableScroll.hasVerticalScroller = true
+        tableScroll.borderType = .noBorder
+        tableScroll.translatesAutoresizingMaskIntoConstraints = false
+        tableScroll.heightAnchor.constraint(equalToConstant: 430).isActive = true
+        let tablePanel = UI.panel([tableScroll], spacing: 0, insets: NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10))
+
+        let legend = NSStackView(views: [
+            legendPill("#tag", .systemGreen),
+            legendPill("$variable", .systemBlue),
+            legendPill("!config", .systemPurple),
+            legendPill("@contexte", .systemOrange)
+        ])
+        legend.orientation = .horizontal
+        legend.spacing = 8
+
+        let tokenSummary = UI.label("$date $day $time $datetime $month $year  |  !Open !Web !NoWeb !File !NoFile  |  ! !! !!! !!!! !!!!!  |  !Demain !Weekend !SemainePro !MoisProchain !Dans6Mois", size: 11, color: .secondaryLabelColor)
+        tokenSummary.lineBreakMode = .byTruncatingTail
+
+        return basePage(title: "", views: [brand, variables, summary, tools, tablePanel, legend, tokenSummary, statusLabel])
+    }
+
+    private func buildShortcutsPage() -> NSView {
+        let banner = UI.label("Accessibilite : requise pour capturer la selection depuis les raccourcis globaux.", bold: true, size: 12, color: .secondaryLabelColor)
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.spacing = 6
+        for slot in captureSlots {
+            rows.addArrangedSubview(shortcutRow(slot))
+        }
+        return basePage(title: "Raccourcis clavier", views: [banner, rows, statusLabel])
+    }
+
+    private func buildSimplePage(title: String, rows: [NSView]) -> NSView {
+        basePage(title: title, views: rows + [statusLabel])
+    }
+
+    private func buildShortyPage() -> NSView {
+        let drop = ShortyDropView(frame: .zero)
+        drop.onDrop = { [weak self] url in
+            guard let self else { return }
+            self.status(self.generateShortcut(from: url))
+        }
+        let controls = NSStackView(views: [
+            UI.button("Choisir une note .md", symbol: "doc.text", target: self, action: #selector(chooseShortyNote)),
+            UI.button("Lien noteplan://", symbol: "link.badge.plus", target: self, action: #selector(makeShortyFromURL)),
+            UI.button("Destination", symbol: "folder.badge.gearshape", target: self, action: #selector(chooseShortyDestination)),
+            UI.button("Reveler", symbol: "magnifyingglass.circle", target: self, action: #selector(revealShortyDestination))
+        ])
+        controls.orientation = .horizontal
+        controls.spacing = 8
+        return basePage(title: "Raccourcis .app", views: [controls, drop, statusLabel])
+    }
+
+    private func addColumn(_ identifier: String, _ title: String, _ width: CGFloat) {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier))
+        column.title = title
+        column.width = width
+        column.minWidth = min(width, 60)
+        captureTable.addTableColumn(column)
+    }
+
+    private func legendPill(_ text: String, _ color: NSColor) -> NSTextField {
+        let label = UI.label(text, bold: true, size: 11, color: color)
+        label.wantsLayer = true
+        label.layer?.cornerRadius = 4
+        label.layer?.backgroundColor = color.withAlphaComponent(0.10).cgColor
+        return label
+    }
+
+    private func metricPill(_ label: String, _ value: String, _ color: NSColor) -> NSView {
+        let title = UI.caption(label)
+        let number = UI.label(value, bold: true, size: 13, color: color)
+        let row = NSStackView(views: [title, number])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.edgeInsets = NSEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        row.wantsLayer = true
+        row.layer?.cornerRadius = 7
+        row.layer?.backgroundColor = color.withAlphaComponent(0.10).cgColor
+        return row
+    }
+
+    private func shortcutRow(_ slot: CaptureSlot) -> NSView {
+        let state = shortcutState(for: slot)
+        let row = NSStackView(views: [
+            UI.label(slot.shortcut, bold: true, size: 12),
+            UI.label(slot.output, size: 12, color: .secondaryLabelColor),
+            UI.label(slot.target, size: 12, color: .secondaryLabelColor),
+            NSView(),
+            UI.label(state, bold: true, size: 11, color: state.hasPrefix("conflit") ? .systemRed : .secondaryLabelColor)
+        ])
+        row.orientation = .horizontal
+        row.spacing = 12
+        row.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        return row
+    }
+
+    private func shortcutState(for slot: CaptureSlot) -> String {
+        guard slot.enabled else { return "desactive" }
+        let duplicates = captureSlots.filter { $0.enabled && $0.shortcut == slot.shortcut }.count
+        if duplicates > 1 { return "conflit local" }
+        return CaptureSlot.registrationStatus(for: slot.index)
     }
 
     // MARK: Etat
@@ -860,7 +1381,123 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     var resolvedRoot: URL? { NotePlanLocator.resolvedRoot() }
 
+    private var shortcutDestination: URL {
+        let stored = Settings.lastShortcutDestination
+        if !stored.isEmpty { return URL(fileURLWithPath: stored) }
+        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications/NotePlan Shortcuts")
+    }
+
     // MARK: Actions de la fenetre principale
+
+    @objc private func selectPrimaryTabFromControl(_ sender: NSSegmentedControl) {
+        guard let tab = PrimaryTab(rawValue: sender.selectedSegment) else { return }
+        selectPrimaryTab(tab)
+    }
+
+    private func selectPrimaryTab(_ tab: PrimaryTab) {
+        primaryTabs.selectedSegment = tab.rawValue
+        contentHost.subviews.forEach { $0.removeFromSuperview() }
+
+        let page: NSView
+        let label: String
+        switch tab {
+        case .capture:
+            page = buildCapturePage()
+            label = "Capture"
+        case .shortcuts:
+            page = buildShortyPage()
+            label = "Raccourcis"
+        case .commander:
+            page = buildTodayPage()
+            label = "Commander"
+        }
+
+        page.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            page.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+            page.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor)
+        ])
+        status("Onglet : \(label)")
+    }
+
+    @objc private func selectSidebarSection(_ sender: NSButton) {
+        let sections = SidebarSection.allCases
+        guard sections.indices.contains(sender.tag) else { return }
+        selectSection(sections[sender.tag])
+    }
+
+    private func selectSection(_ section: SidebarSection) {
+        selectedSection = section
+        for (key, button) in sidebarButtons {
+            button.state = key == section ? .on : .off
+            button.font = NSFont.systemFont(ofSize: 12, weight: key == section ? .semibold : .regular)
+            button.contentTintColor = key == section ? .controlAccentColor : .labelColor
+        }
+
+        contentHost.subviews.forEach { $0.removeFromSuperview() }
+        let page: NSView
+        switch section {
+        case .today:
+            page = buildTodayPage()
+        case .capture:
+            page = buildCapturePage()
+        case .shortcuts:
+            page = buildShortcutsPage()
+        case .sorting:
+            page = buildSimplePage(title: "Tri", rows: [
+                UI.button("Trier par priorite", symbol: "exclamationmark.3", target: self, action: #selector(sortByPriority)),
+                UI.button("Trier par contexte @", symbol: "at", target: self, action: #selector(sortByContext)),
+                UI.button("Trier par tag #", symbol: "number", target: self, action: #selector(sortByTag)),
+                UI.button("Trier par duree --", symbol: "clock", target: self, action: #selector(sortByMinutes))
+            ])
+        case .search:
+            page = buildSimplePage(title: "Recherche", rows: [
+                UI.button("Rechercher dans Calendar + Notes", symbol: "magnifyingglass", target: self, action: #selector(searchNotes))
+            ])
+        case .shorty:
+            page = buildShortyPage()
+        case .prompts:
+            page = buildSimplePage(title: "Prompts", rows: [
+                UI.button("Choisir un prompt", symbol: "list.bullet.rectangle", target: self, action: #selector(choosePrompt)),
+                UI.button("Appliquer a aujourd'hui", symbol: "text.badge.plus", target: self, action: #selector(applyPromptToToday)),
+                UI.button("Ouvrir prompts.json", symbol: "doc.badge.gearshape", target: self, action: #selector(openPromptsFile)),
+                UI.button("Recharger prompts.json", symbol: "arrow.clockwise", target: self, action: #selector(reloadPrompts))
+            ])
+        case .rules:
+            page = buildSimplePage(title: "Regles", rows: [
+                UI.button("Ouvrir capture-rules.json", symbol: "doc.badge.gearshape", target: self, action: #selector(openCaptureRulesFile)),
+                UI.button("Recharger capture-rules.json", symbol: "arrow.clockwise", target: self, action: #selector(reloadCaptureRules)),
+                UI.button("Tester la capture a blanc", symbol: "sparkle.magnifyingglass", target: self, action: #selector(testCapture))
+            ])
+        case .diagnostic:
+            page = buildSimplePage(title: "Diagnostic", rows: [
+                UI.button("App active", symbol: "app.dashed", target: self, action: #selector(showActiveApp)),
+                UI.button("Dossier NotePlan", symbol: "folder", target: self, action: #selector(showNotePlanRoot)),
+                UI.button("Fichier du jour", symbol: "calendar", target: self, action: #selector(showTodayFile)),
+                UI.button("Versions installees", symbol: "square.stack.3d.up", target: self, action: #selector(showInstalledVersions)),
+                UI.button("Ouvrir les logs", symbol: "doc.plaintext", target: self, action: #selector(openLogs))
+            ])
+        case .settings:
+            page = buildSimplePage(title: "Reglages", rows: [
+                UI.button("Choisir dossier NotePlan", symbol: "folder", target: self, action: #selector(chooseRoot)),
+                UI.button("Detecter dossier NotePlan", symbol: "scope", target: self, action: #selector(detectRoot)),
+                UI.button("Ouvrir NotePlan apres action", symbol: "arrow.up.forward.app", target: self, action: #selector(toggleOpenAfterAction))
+            ])
+        }
+
+        page.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            page.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+            page.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor)
+        ])
+        status("Rubrique : \(section.rawValue)")
+    }
 
     @objc private func applyRootFromField() {
         let value = rootField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -975,12 +1612,353 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    @objc private func openFunctions() {
-        if functionsController == nil {
-            functionsController = FunctionsWindowController(main: self)
+    @objc private func sortByPriority() {
+        editor.string = PrioritySorter.sort(editor.string)
+        status("Tri par priorite applique dans l'editeur. Sauvegarde manuelle requise.")
+    }
+
+    @objc private func sortByContext() {
+        editor.string = TaskSorter.sort(editor.string, mode: .atContext)
+        status("Tri par contexte applique dans l'editeur. Sauvegarde manuelle requise.")
+    }
+
+    @objc private func sortByTag() {
+        editor.string = TaskSorter.sort(editor.string, mode: .hashTag)
+        status("Tri par tag applique dans l'editeur. Sauvegarde manuelle requise.")
+    }
+
+    @objc private func sortByMinutes() {
+        editor.string = TaskSorter.sort(editor.string, mode: .minutes)
+        status("Tri par duree applique dans l'editeur. Sauvegarde manuelle requise.")
+    }
+
+    @objc private func toggleCaptureSlot(_ sender: NSButton) {
+        let row = sender.tag
+        guard captureSlots.indices.contains(row) else { return }
+        captureSlots[row].enabled = sender.state == .on
+        UserDefaults.standard.set(captureSlots[row].enabled, forKey: CaptureSlot.key(captureSlots[row].index, "enabled"))
+        reloadCaptureSlotsAndShortcuts()
+        status("Raccourci \(captureSlots[row].shortcut) \(captureSlots[row].enabled ? "active" : "desactive").")
+    }
+
+    @objc private func editShortcutSlot(_ sender: NSButton) {
+        let row = sender.tag
+        guard captureSlots.indices.contains(row) else { return }
+        let slot = captureSlots[row]
+        guard let value = Dialog.input(
+            title: "Modifier le raccourci",
+            message: "Format accepte : ⌃⌥⌘1, ^⌥⌘1, ctrl alt cmd 1. Chiffres 0-9.",
+            initial: slot.shortcut
+        ) else {
+            status("Modification raccourci annulee.")
+            return
         }
-        functionsController?.show()
-        status("Fenetre FONCTIONS ouverte.")
+        guard let parsed = CaptureSlot.parseShortcut(value) else {
+            status("Raccourci invalide : \(value)")
+            return
+        }
+        UserDefaults.standard.set(Int(parsed.keyCode), forKey: CaptureSlot.key(slot.index, "keyCode"))
+        UserDefaults.standard.set(Int(parsed.modifiers), forKey: CaptureSlot.key(slot.index, "modifiers"))
+        reloadCaptureSlotsAndShortcuts()
+        status("Raccourci slot \(slot.index) mis a jour : \(captureSlots[row].shortcut)")
+    }
+
+    @objc private func slotFieldAction(_ sender: SlotTextField) {
+        saveSlotField(sender)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? SlotTextField else { return }
+        saveSlotField(field)
+    }
+
+    private func saveSlotField(_ field: SlotTextField) {
+        let row = field.slotRow
+        guard captureSlots.indices.contains(row), !field.slotSuffix.isEmpty else { return }
+        let slot = captureSlots[row]
+        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(value, forKey: CaptureSlot.key(slot.index, field.slotSuffix))
+        captureSlots = CaptureSlot.defaults()
+        status("Slot \(slot.index) \(field.slotSuffix) sauvegarde.")
+    }
+
+    private func reloadCaptureSlotsAndShortcuts() {
+        captureSlots = CaptureSlot.defaults()
+        NotificationCenter.default.post(name: .v4ShortcutSettingsChanged, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.captureSlots = CaptureSlot.defaults()
+            self?.captureTable.reloadData()
+        }
+    }
+
+    @objc private func showVariables() {
+        Dialog.report(title: "Variables", body: VariableContext.supportedVariables.joined(separator: "  "))
+    }
+
+    @objc private func showTokens() {
+        let body = """
+        Variables
+        $date $day $time $datetime $month $year $source $url $file $LLM $section(...)
+
+        Options
+        !Open !Web !NoWeb !File !NoFile
+
+        Format ligne
+        !Star !Plus !Text
+
+        Priorite
+        ! !! !!! !!!! !!!!!
+
+        Date
+        !Demain !Weekend !SemainePro !MoisProchain !Dans6Mois
+
+        Section
+        !SectionTop !SectionBottom !BeforeSection !AfterSection
+        """
+        Dialog.report(title: "Palette tokens", body: body)
+    }
+
+    @objc private func testCapture() {
+        guard let result = runCapture() else {
+            status("Capture impossible : rien a capturer.")
+            return
+        }
+        Dialog.report(title: "Capture — test a blanc", body: "\(result.log)\n\n\(result.block)")
+        status("Capture testee : \(result.log)")
+    }
+
+    @objc private func captureToToday() {
+        guard let result = runCapture() else {
+            status("Capture impossible : rien a capturer.")
+            return
+        }
+        status(appendToToday(result.block, label: "capture (\(result.log))"))
+    }
+
+    func handleGlobalShortcut(_ slotIndex: Int) {
+        captureSlots = CaptureSlot.defaults()
+        guard let slot = captureSlots.first(where: { $0.index == slotIndex }), slot.enabled else {
+            Log.write("shortcut:disabled-slot:\(slotIndex)")
+            return
+        }
+        Log.write("shortcut:invoked:slot:\(slotIndex)")
+        guard let result = runCapture() else {
+            NSSound.beep()
+            status("Raccourci \(slot.shortcut) : rien a capturer.")
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow()
+        status(appendToToday(result.block, label: "raccourci \(slot.shortcut) (\(result.log))"))
+    }
+
+    @objc private func chooseShortyNote() {
+        let initial = resolvedRoot?.appendingPathComponent("Notes")
+        guard let note = Dialog.chooseMarkdownFile(title: "Choisir la note", initial: initial) else {
+            status("Generation Shorty annulee.")
+            return
+        }
+        status(generateShortcut(from: note))
+    }
+
+    @objc private func makeShortyFromURL() {
+        let clipboard = ContextProbe.shared.clipboardString ?? ""
+        let suggested = clipboard.hasPrefix("noteplan://") ? clipboard : ""
+        guard let link = Dialog.input(title: "Lien NotePlan", message: "URL noteplan:// complete.", initial: suggested),
+              let name = Dialog.input(title: "Nom du raccourci", message: "Nom du fichier .app a creer.") else {
+            status("Generation Shorty annulee.")
+            return
+        }
+        do {
+            let result = try NotePlanShortcutGenerator.generate(
+                noteURLString: link,
+                appName: name,
+                destinationURL: shortcutDestination,
+                confirmReplace: { existing in
+                    Dialog.confirm(title: "Remplacer le raccourci ?", message: existing.path, okTitle: "Remplacer")
+                }
+            )
+            status("OK — \(result.appURL.lastPathComponent)")
+        } catch {
+            status("Echec : \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func chooseShortyDestination() {
+        guard let dir = Dialog.chooseDirectory(title: "Destination des raccourcis", initial: shortcutDestination) else {
+            status("Choix destination annule.")
+            return
+        }
+        Settings.lastShortcutDestination = dir.path
+        status("Destination Shorty : \(dir.path)")
+    }
+
+    @objc private func revealShortyDestination() {
+        let dir = shortcutDestination
+        guard FileManager.default.fileExists(atPath: dir.path) else {
+            status("Destination absente : \(dir.path)")
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+        status("Destination revelee : \(dir.path)")
+    }
+
+    @objc private func choosePrompt() {
+        let prompts = PromptStore.activePrompts
+        guard !prompts.isEmpty else {
+            status("Aucun prompt actif dans prompts.json.")
+            return
+        }
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26))
+        popup.addItems(withTitles: prompts.map { $0.title })
+        let alert = NSAlert()
+        alert.messageText = "Choisir un prompt"
+        alert.informativeText = "\(prompts.count) prompt(s) actif(s)."
+        alert.accessoryView = popup
+        alert.addButton(withTitle: "Choisir")
+        alert.addButton(withTitle: "Annuler")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            status("Choix prompt annule.")
+            return
+        }
+        let chosen = prompts[popup.indexOfSelectedItem]
+        UserDefaults.standard.set(chosen.id, forKey: "v4.selectedPromptId")
+        status("Prompt selectionne : \(chosen.title)")
+    }
+
+    @objc private func applyPromptToToday() {
+        guard let id = UserDefaults.standard.string(forKey: "v4.selectedPromptId"),
+              let prompt = PromptStore.activePrompts.first(where: { $0.id == id }) else {
+            status("Choisis d'abord un prompt.")
+            return
+        }
+        let rendered = currentVariableContext().expand(prompt.template)
+        status(appendToToday(rendered, label: "prompt \(prompt.title)"))
+    }
+
+    @objc private func openPromptsFile() {
+        Paths.seedIfMissing(resource: "prompts", destination: Paths.promptsFile)
+        NSWorkspace.shared.open(Paths.promptsFile)
+        status("Ouvert : \(Paths.promptsFile.path)")
+    }
+
+    @objc private func reloadPrompts() {
+        switch PromptStore.reload() {
+        case .success(let count): status("Prompts recharges : \(count) actif(s).")
+        case .failure(let error): status("Echec prompts : \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func openCaptureRulesFile() {
+        Paths.seedIfMissing(resource: "capture-rules", destination: Paths.captureRulesFile)
+        NSWorkspace.shared.open(Paths.captureRulesFile)
+        status("Ouvert : \(Paths.captureRulesFile.path)")
+    }
+
+    @objc private func reloadCaptureRules() {
+        switch CaptureRuleStore.reload() {
+        case .success(let count): status("Regles rechargees : \(count) active(s).")
+        case .failure(let error): status("Echec regles : \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func showActiveApp() {
+        status("\(ContextProbe.shared.frontmostName) — \(ContextProbe.shared.frontmostBundleId)")
+    }
+
+    @objc private func showNotePlanRoot() {
+        status(resolvedRoot?.path ?? "Aucun dossier NotePlan valide.")
+    }
+
+    @objc private func showTodayFile() {
+        guard let root = resolvedRoot else {
+            status("Aucun dossier NotePlan valide.")
+            return
+        }
+        let url = NoteWriter.todayNoteURL(root: root)
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        status("\(url.path) — \(exists ? "present" : "absent")")
+    }
+
+    @objc private func showInstalledVersions() {
+        let paths = [
+            "/Applications/NoteDroppy.app",
+            "/Applications/NoteDroppy V3.app",
+            "/Applications/NoteDroppy V4.app",
+            "/Applications/Note Droopy.app"
+        ]
+        let lines = paths.map { "\($0)\n    \(FunctionsWindowController.installedVersion(at: $0))" }
+        Dialog.report(title: "Versions installees", body: lines.joined(separator: "\n"))
+        status("Rapport versions affiche.")
+    }
+
+    @objc private func openLogs() {
+        if !FileManager.default.fileExists(atPath: Paths.logFile.path) {
+            Log.write("Creation du journal.")
+        }
+        NSWorkspace.shared.open(Paths.logFile)
+        status("Logs ouverts : \(Paths.logFile.path)")
+    }
+
+    @objc private func toggleOpenAfterAction() {
+        Settings.openNotePlanAfterAction.toggle()
+        status(Settings.openNotePlanAfterAction ? "Ouverture NotePlan apres action activee." : "Ouverture NotePlan apres action desactivee.")
+    }
+
+    private func currentVariableContext() -> VariableContext {
+        var context = VariableContext.now(
+            app: ContextProbe.shared.frontmostName,
+            bundleId: ContextProbe.shared.frontmostBundleId
+        )
+        let clipboard = ContextProbe.shared.clipboardString ?? ""
+        context.selection = clipboard
+        context.url = URLLineFormatter.normalizedWebURL(clipboard) ?? ""
+        context.title = CaptureEngine.titleGuess(clipboard, fallback: context.app)
+        return context
+    }
+
+    private func runCapture() -> (block: String, log: String)? {
+        let bundleId = ContextProbe.shared.frontmostBundleId
+        let clipboard = ContextProbe.shared.clipboardString ?? ""
+        let candidateURL = URLLineFormatter.normalizedWebURL(clipboard) ?? ""
+        let rule = CaptureRuleStore.match(bundleId: bundleId, urlString: candidateURL)
+        let order = rule?.strategyOrder ?? [.frontmost, .selection, .clipboard, .markdown, .plain, .fallback]
+        guard let capture = CaptureEngine.capture(preferredOrder: order) else { return nil }
+
+        var context = currentVariableContext()
+        context.url = capture.url
+        context.title = capture.title
+        context.selection = capture.text
+
+        let template = rule?.outputFormat ?? rule?.fallbackFormat ?? "* [$title]($url) #capture"
+        var block = context.expand(template)
+        if block.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            block = context.expand(rule?.fallbackFormat ?? "* $selection #capture")
+        }
+        if let tags = rule?.tags, !tags.isEmpty {
+            let missing = tags.filter { !block.contains($0) }
+            if !missing.isEmpty { block += " " + missing.joined(separator: " ") }
+        }
+        let log = "regle=\(rule?.id ?? "aucune") source=\(capture.source.label) app=\(context.app) [\(bundleId)]"
+        Log.write("CAPTURE \(log)")
+        return (block, log)
+    }
+
+    private func generateShortcut(from noteURL: URL) -> String {
+        do {
+            let result = try NotePlanShortcutGenerator.generate(
+                noteURL: noteURL,
+                destinationURL: shortcutDestination,
+                confirmReplace: { existing in
+                    Dialog.confirm(title: "Remplacer le raccourci ?", message: existing.path, okTitle: "Remplacer")
+                }
+            )
+            Settings.lastShortcutDestination = shortcutDestination.path
+            Log.write("SHORTY \(result.appURL.path)")
+            return "OK — \(result.appURL.lastPathComponent) dans \(shortcutDestination.path)"
+        } catch {
+            return "Echec : \(error.localizedDescription)"
+        }
     }
 
     // MARK: Services utilises par la fenetre FONCTIONS
@@ -1009,6 +1987,108 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { true }
+
+    // MARK: Toolbar
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, ToolbarID.capture, ToolbarID.today, ToolbarID.save, ToolbarID.search]
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [ToolbarID.today, ToolbarID.search, .flexibleSpace, ToolbarID.capture, ToolbarID.save]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        switch itemIdentifier {
+        case ToolbarID.capture:
+            item.label = "Capturer"
+            item.paletteLabel = "Capturer"
+            item.toolTip = "Capturer vers aujourd'hui"
+            item.view = UI.greenButton("Capturer", symbol: "tray.and.arrow.down.fill", target: self, action: #selector(captureToToday))
+        case ToolbarID.today:
+            item.label = "Aujourd'hui"
+            item.image = UI.symbol("calendar", description: "Aujourd'hui")
+            item.target = self
+            item.action = #selector(loadToday)
+        case ToolbarID.save:
+            item.label = "Sauvegarder"
+            item.image = UI.symbol("square.and.arrow.down", description: "Sauvegarder")
+            item.target = self
+            item.action = #selector(saveFile)
+        case ToolbarID.search:
+            item.label = "Recherche"
+            item.image = UI.symbol("magnifyingglass", description: "Recherche")
+            item.target = self
+            item.action = #selector(searchNotes)
+        default:
+            return nil
+        }
+        return item
+    }
+
+    // MARK: Capture table
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        captureSlots.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard captureSlots.indices.contains(row), let identifier = tableColumn?.identifier.rawValue else { return nil }
+        let slot = captureSlots[row]
+
+        if identifier == "active" {
+            let button = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleCaptureSlot(_:)))
+            button.tag = row
+            button.state = slot.enabled ? .on : .off
+            return button
+        }
+        if identifier == "add" {
+            let button = NSButton(title: "+", target: self, action: #selector(showTokens))
+            button.bezelStyle = .rounded
+            button.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            return button
+        }
+        if identifier == "shortcut" {
+            let button = NSButton(title: slot.shortcut, target: self, action: #selector(editShortcutSlot(_:)))
+            button.tag = row
+            button.bezelStyle = .rounded
+            button.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+            return button
+        }
+
+        let text: String
+        let suffix: String
+        switch identifier {
+        case "output":
+            text = slot.output
+            suffix = "output"
+        case "target":
+            text = slot.target
+            suffix = "target"
+        case "tags":
+            text = slot.tags
+            suffix = "tags"
+        default:
+            text = ""
+            suffix = ""
+        }
+        let field = SlotTextField(string: text)
+        field.slotRow = row
+        field.slotSuffix = suffix
+        field.placeholderString = identifier == "tags" ? "#tag $variable !config @contexte" : ""
+        field.target = self
+        field.action = #selector(slotFieldAction(_:))
+        field.delegate = self
+        field.font = identifier == "tags" ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 12)
+        field.textColor = .labelColor
+        field.isBordered = false
+        field.drawsBackground = true
+        field.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.55)
+        field.focusRingType = .default
+        field.lineBreakMode = .byTruncatingTail
+        return field
+    }
 }
 
 // MARK: - Zone de glisser-deposer Shorty
@@ -1671,8 +2751,145 @@ extension FunctionsWindowController {
 
 // MARK: - Delegue d'application
 
+final class V4GlobalShortcutMonitor {
+    private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
+    private var hotKeySlotIDs: [UInt32: Int] = [:]
+    private var eventHandlerRef: EventHandlerRef?
+    private var lastFire = Date.distantPast
+    private let handler: (Int) -> Void
+    private let hotKeySignature = fourCharCode("NDV4")
+
+    init(handler: @escaping (Int) -> Void) {
+        self.handler = handler
+        update()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(settingsDidChange),
+            name: .v4ShortcutSettingsChanged,
+            object: nil
+        )
+    }
+
+    deinit {
+        stop()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func settingsDidChange() {
+        update()
+    }
+
+    private func update() {
+        stop()
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let userData = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        let installStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            v4GlobalHotKeyHandler,
+            1,
+            &eventType,
+            userData,
+            &eventHandlerRef
+        )
+        guard installStatus == noErr else {
+            Log.write("shortcut:handler-install-failed:\(installStatus)")
+            for slot in CaptureSlot.defaults() {
+                CaptureSlot.setRegistrationStatus("erreur handler \(installStatus)", for: slot.index)
+            }
+            return
+        }
+
+        for slot in CaptureSlot.defaults() {
+            guard slot.enabled else {
+                CaptureSlot.setRegistrationStatus("desactive", for: slot.index)
+                continue
+            }
+
+            var ref: EventHotKeyRef?
+            let carbonHotKeyID = EventHotKeyID(signature: hotKeySignature, id: UInt32(slot.index))
+            let registerStatus = RegisterEventHotKey(
+                slot.keyCode,
+                slot.carbonModifiers,
+                carbonHotKeyID,
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            )
+            if registerStatus == noErr, let ref {
+                hotKeyRefs[UInt32(slot.index)] = ref
+                hotKeySlotIDs[UInt32(slot.index)] = slot.index
+                CaptureSlot.setRegistrationStatus("enregistre", for: slot.index)
+                Log.write("shortcut:registered:slot:\(slot.index):\(slot.shortcut)")
+            } else {
+                CaptureSlot.setRegistrationStatus("conflit \(registerStatus)", for: slot.index)
+                Log.write("shortcut:register-failed:slot:\(slot.index):\(registerStatus)")
+            }
+        }
+    }
+
+    private func stop() {
+        for ref in hotKeyRefs.values {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        hotKeySlotIDs.removeAll()
+        if let eventHandlerRef {
+            RemoveEventHandler(eventHandlerRef)
+            self.eventHandlerRef = nil
+        }
+    }
+
+    fileprivate func fireIfMatching(signature: UInt32, id: UInt32) -> OSStatus {
+        guard signature == hotKeySignature, hotKeyRefs[id] != nil, let slotIndex = hotKeySlotIDs[id] else {
+            return OSStatus(eventNotHandledErr)
+        }
+        guard Date().timeIntervalSince(lastFire) > 0.8 else { return noErr }
+        lastFire = Date()
+        DispatchQueue.main.async {
+            self.handler(slotIndex)
+        }
+        return noErr
+    }
+}
+
+private func fourCharCode(_ value: String) -> UInt32 {
+    var result: UInt32 = 0
+    for scalar in value.unicodeScalars.prefix(4) {
+        result = (result << 8) + UInt32(scalar.value)
+    }
+    return result
+}
+
+private let v4GlobalHotKeyHandler: EventHandlerUPP = { _, event, userData in
+    guard let event, let userData else {
+        return OSStatus(eventNotHandledErr)
+    }
+
+    var hotKeyID = EventHotKeyID()
+    let status = GetEventParameter(
+        event,
+        EventParamName(kEventParamDirectObject),
+        EventParamType(typeEventHotKeyID),
+        nil,
+        MemoryLayout<EventHotKeyID>.size,
+        nil,
+        &hotKeyID
+    )
+    guard status == noErr else {
+        return status
+    }
+
+    let monitor = Unmanaged<V4GlobalShortcutMonitor>.fromOpaque(userData).takeUnretainedValue()
+    return monitor.fireIfMatching(signature: hotKeyID.signature, id: hotKeyID.id)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainController: MainWindowController?
+    private var shortcutMonitor: V4GlobalShortcutMonitor?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = ContextProbe.shared
@@ -1691,9 +2908,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = MainWindowController()
         Log.write(String(format: "PHASE fenetre construite en %.1f s", Date().timeIntervalSince(started)))
         mainController = controller
+        shortcutMonitor = V4GlobalShortcutMonitor { [weak controller] slotIndex in
+            controller?.handleGlobalShortcut(slotIndex)
+        }
         controller.showWindow()
         Log.write(String(format: "PHASE fenetre affichee a %.1f s", Date().timeIntervalSince(started)))
-        controller.loadToday()
 
         NSApp.activate(ignoringOtherApps: true)
         Log.write(String(format: "PHASE lancement complet en %.1f s", Date().timeIntervalSince(started)))
@@ -1744,9 +2963,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Point d'entree
 
+enum V4SelfTest {
+    static func run() -> Int32 {
+        var failures: [String] = []
+
+        func check(_ name: String, _ condition: @autoclosure () -> Bool) {
+            if condition() {
+                print("OK \(name)")
+            } else {
+                print("FAIL \(name)")
+                failures.append(name)
+            }
+        }
+
+        check("identity.bundle", V4.bundleIdentifier == "local.codex.notedroppy.v4")
+        check("sidebar.count", SidebarSection.allCases.count == 10)
+        check("capture.slots", CaptureSlot.defaults().count == 10)
+        check("capture.slot.keys.prefixed", CaptureSlot.key(1, "enabled").hasPrefix("v4."))
+        let parsedShortcut = CaptureSlot.parseShortcut("^ alt cmd 1")
+        check("capture.shortcut.parse", parsedShortcut?.keyCode == UInt32(kVK_ANSI_1) && parsedShortcut?.modifiers ?? 0 != 0)
+
+        let sorted = PrioritySorter.sort("- ! Low\n- !!!! Urgent\n")
+        check("sort.priority.accepts-five-token-grammar", sorted.components(separatedBy: "\n").first?.contains("!!!! Urgent") == true)
+
+        do {
+            let query = try BooleanQueryParser.parse("alpha AND NOT beta")
+            check("search.boolean.positive", query.matches("alpha gamma"))
+            check("search.boolean.negative", !query.matches("alpha beta"))
+        } catch {
+            print("FAIL search.boolean.parse \(error.localizedDescription)")
+            failures.append("search.boolean.parse")
+        }
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("https://example.com/page?utm_source=x&ok=1#frag", forType: .string)
+        let capture = CaptureEngine.capture(preferredOrder: [.clipboard])
+        check("capture.clipboard.url", capture?.url == "https://example.com/page?ok=1")
+
+        switch PromptStore.reload() {
+        case .success(let count):
+            check("prompts.reload", count >= 0)
+        case .failure(let error):
+            print("FAIL prompts.reload \(error.localizedDescription)")
+            failures.append("prompts.reload")
+        }
+
+        switch CaptureRuleStore.reload() {
+        case .success(let count):
+            check("rules.reload", count >= 0)
+        case .failure(let error):
+            print("FAIL rules.reload \(error.localizedDescription)")
+            failures.append("rules.reload")
+        }
+
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("notedroppy-v4-cli-selftest-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+            let note = temp.appendingPathComponent("NoteDroppy V4 Selftest.md")
+            try "# Selftest NoteDroppy V4\n".write(to: note, atomically: true, encoding: .utf8)
+            let result = try NotePlanShortcutGenerator.generate(noteURL: note, destinationURL: temp)
+            check("shorty.temp.app.exists", FileManager.default.fileExists(atPath: result.appURL.path))
+            try? FileManager.default.removeItem(at: temp)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            print("FAIL shorty.temp \(error.localizedDescription)")
+            failures.append("shorty.temp")
+        }
+
+        if failures.isEmpty {
+            print("SELFTEST PASS")
+            return 0
+        }
+        print("SELFTEST FAIL \(failures.joined(separator: ", "))")
+        return 1
+    }
+}
+
 @main
 enum NoteDroppyV4App {
     static func main() {
+        if CommandLine.arguments.contains("--self-test") {
+            exit(V4SelfTest.run())
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let delegate = AppDelegate()

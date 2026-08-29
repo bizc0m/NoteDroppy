@@ -106,7 +106,7 @@ enum PrioritySorter {
     }
 
     private static func priority(_ line: String) -> Int {
-        guard let range = line.range(of: #"^[-*]\s+(?:\[[ xX]\]\s*)?(!{1,3})(?=\s|$)"#, options: .regularExpression) else {
+        guard let range = line.range(of: #"^[-*]\s+(?:\[[ xX]\]\s*)?(!{1,5})(?=\s|$)"#, options: .regularExpression) else {
             return 0
         }
         return line[range].filter { $0 == "!" }.count
@@ -274,7 +274,7 @@ enum TaskSorter {
     }
 
     private static func priority(_ line: String) -> Int {
-        guard let range = line.range(of: #"!{1,3}"#, options: .regularExpression) else {
+        guard let range = line.range(of: #"!{1,5}"#, options: .regularExpression) else {
             return 0
         }
         return line[range].filter { $0 == "!" }.count
@@ -426,7 +426,7 @@ enum ChapterFlattener {
         var item = line.trimmingCharacters(in: .whitespacesAndNewlines)
         item = item.replacingOccurrences(of: #"^\s*[-*]\s+"#, with: "", options: .regularExpression)
         item = item.replacingOccurrences(of: #"^\[[ xX]\]\s+"#, with: "", options: .regularExpression)
-        item = item.replacingOccurrences(of: #"^!{1,3}\s+"#, with: "", options: .regularExpression)
+        item = item.replacingOccurrences(of: #"^!{1,5}\s+"#, with: "", options: .regularExpression)
         return item.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -435,7 +435,7 @@ enum ChapterFlattener {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"^\s*[-*]\s+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^\[[ xX]\]\s+"#, with: "", options: .regularExpression)
-        guard let range = cleaned.range(of: #"^!{1,3}(?=\s|$)"#, options: .regularExpression) else {
+        guard let range = cleaned.range(of: #"^!{1,5}(?=\s|$)"#, options: .regularExpression) else {
             return 0
         }
         return cleaned[range].filter { $0 == "!" }.count
@@ -1019,7 +1019,7 @@ private enum MarkdownHighlighter {
     }
 
     static var palette: Palette = {
-        if let value = UserDefaults.standard.string(forKey: "markdownPalette"),
+        if let value = UserDefaults.standard.string(forKey: "v4.markdownPalette"),
            let palette = Palette(rawValue: value) {
             return palette
         }
@@ -1215,4 +1215,3 @@ private enum MarkdownHighlighter {
         }
     }
 }
-

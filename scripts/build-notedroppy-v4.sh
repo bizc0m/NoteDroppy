@@ -25,6 +25,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O \
   -parse-as-library \
   -framework AppKit \
+  -framework ApplicationServices \
+  -framework Carbon \
   "$SRC_DIR/Engine.swift" \
   "$SRC_DIR/main.swift" \
   -o "$BIN"
