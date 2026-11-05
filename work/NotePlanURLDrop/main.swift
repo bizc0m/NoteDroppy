@@ -4091,6 +4091,12 @@ final class NotePlanEditorWindowController: NSObject, NSWindowDelegate, NSTextVi
             functionRow(title: "Rechercher dans les notes", detail: "Cherche localement dans Calendar et Notes.", action: #selector(searchNotesFromFunctions))
         ]
 
+        let promptRows = [
+            functionRow(title: "Créer un deeplink IA", detail: "Prend une URL ChatGPT, Claude ou Perplexity, génère une ref et copie le Markdown NotePlan.", action: #selector(generateAIDeeplink)),
+            functionRow(title: "Choisir l’index prompts", detail: "Définit le fichier ou dossier d’index utilisé par la recherche prompts.", action: #selector(choosePromptIndexPath)),
+            functionRow(title: "Recherche booléenne prompts", detail: "Cherche dans l’index prompts avec AND, OR, NOT, guillemets et parenthèses.", action: #selector(booleanSearchPromptIndex))
+        ]
+
         let shortyRows = [
             functionRow(title: "Choisir une note `.md`", detail: "Sélectionne une note Markdown source.", action: #selector(chooseShortcutNote)),
             functionRow(title: "Choisir une destination", detail: "Sélectionne un dossier destination pour le raccourci.", action: #selector(chooseShortcutDestination)),
@@ -4100,9 +4106,10 @@ final class NotePlanEditorWindowController: NSObject, NSWindowDelegate, NSTextVi
         ]
 
         let noteDroppySection = section(title: "NOTE DROPPY", rows: noteDroppyRows + [openCheckbox])
+        let promptSection = section(title: "DEEPLINK / PROMPTS", rows: promptRows)
         let shortySection = section(title: "NOTEPLANSHORTY", rows: shortyRows)
 
-        let stack = NSStackView(views: [titleLabel, subtitleLabel, noteDroppySection, shortySection])
+        let stack = NSStackView(views: [titleLabel, subtitleLabel, noteDroppySection, promptSection, shortySection])
         stack.orientation = .vertical
         stack.spacing = 14
         stack.alignment = .leading
@@ -4233,6 +4240,54 @@ final class NotePlanEditorWindowController: NSObject, NSWindowDelegate, NSTextVi
         }
     }
 
+    @objc private func generateAIDeeplink() {
+        let clipboardURL = NSPasteboard.general.string(forType: .string).flatMap { EditorAIConversationDeeplink.normalizedConversationURL($0) } ?? ""
+        guard let url = promptText(title: "Créer un deeplink IA", message: "URL ChatGPT, Claude ou Perplexity", defaultValue: clipboardURL) else {
+            status("Deeplink annulé")
+            return
+        }
+        guard let title = promptText(title: "Titre NotePlan", message: "Titre du lien", defaultValue: "Conversation IA") else {
+            status("Deeplink annulé")
+            return
+        }
+        do {
+            let deeplink = try EditorAIConversationDeeplink.generate(urlString: url, title: title)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(deeplink.markdown, forType: .string)
+            showPlainText(title: "Deeplink copié", text: "\(deeplink.markdown)\n\nAncre à coller dans la conversation:\n[\(deeplink.ref)]")
+            status("Deeplink copié: \(deeplink.ref)")
+        } catch {
+            status("Erreur deeplink: \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func choosePromptIndexPath() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = promptIndexURL().deletingLastPathComponent()
+        if panel.runModal() == .OK, let url = panel.url {
+            UserDefaults.standard.set(url.path, forKey: "promptIndexPath")
+            status("Index prompts: \(url.path)")
+        }
+    }
+
+    @objc private func booleanSearchPromptIndex() {
+        guard let query = promptText(title: "Recherche booléenne prompts", message: "Exemple: claude AND (noteplan OR deeplink) NOT archive", defaultValue: searchField.stringValue) else {
+            status("Recherche prompts annulée")
+            return
+        }
+        searchField.stringValue = query
+        do {
+            let indexURL = promptIndexURL()
+            let results = try EditorPromptIndexSearch.search(indexURL: indexURL, query: query)
+            showPromptSearchResults(results, title: "Recherche prompts", indexURL: indexURL)
+        } catch {
+            status("Erreur recherche prompts: \(error.localizedDescription)")
+        }
+    }
+
     @objc private func chooseShortcutNote() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -4315,6 +4370,21 @@ final class NotePlanEditorWindowController: NSObject, NSWindowDelegate, NSTextVi
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
+    }
+
+    private func promptIndexURL() -> URL {
+        if let saved = UserDefaults.standard.string(forKey: "promptIndexPath"), !saved.isEmpty {
+            return URL(fileURLWithPath: saved)
+        }
+        return URL(fileURLWithPath: "/Users/JOB/#DEV/prompt-index.md")
+    }
+
+    private func showPlainText(title: String, text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     private func appendToTodayAfterConfirmation(_ line: String, actionName: String) {
@@ -4515,6 +4585,18 @@ final class NotePlanEditorWindowController: NSObject, NSWindowDelegate, NSTextVi
         pathLabel.stringValue = "Résultats de recherche non sauvegardables"
         window.title = "NoteDroppy - Éditeur NotePlan - \(title)"
         status("\(results.count) résultat(s)")
+    }
+
+    private func showPromptSearchResults(_ results: [EditorPromptIndexSearch.Result], title: String, indexURL: URL) {
+        let lines = results.map { "- \($0.text) [\($0.path):\($0.line)]" }
+        let output = "# \(title)\n\nIndex: \(indexURL.path)\n\n" + (lines.isEmpty ? "Aucun résultat\n" : lines.joined(separator: "\n") + "\n")
+        replaceEditorText(output)
+        currentFileURL = nil
+        loadedContent = output
+        saveButton.isEnabled = false
+        pathLabel.stringValue = "Résultats prompts non sauvegardables"
+        window.title = "NoteDroppy - Éditeur NotePlan - \(title)"
+        status("\(results.count) résultat(s) prompts")
     }
 
     private func replaceEditorText(_ newText: String) {
@@ -5043,6 +5125,314 @@ enum EditorURLLineFormatter {
             return trimmed
         }
         return "\(cleanHost) \(trimmed)"
+    }
+}
+
+enum EditorAIConversationDeeplink {
+    struct Result {
+        let ref: String
+        let markdown: String
+    }
+
+    static func normalizedConversationURL(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("claude://") else {
+            return nil
+        }
+        guard trimmed.contains("chatgpt.com/") || trimmed.contains("claude.ai/") || trimmed.contains("perplexity.ai/") else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func generate(urlString: String, title: String) throws -> Result {
+        guard let normalized = normalizedConversationURL(urlString) else {
+            throw NSError(domain: "EditorAIConversationDeeplink", code: 1, userInfo: [NSLocalizedDescriptionKey: "URL ChatGPT, Claude ou Perplexity invalide"])
+        }
+        let ref = makeRef()
+        let label = clientLabel(for: normalized)
+        let base = stripHash(normalized)
+        let resumeURL: String
+        if label == "Claude", base.hasPrefix("https://claude.ai/chat/") {
+            resumeURL = "claude://" + String(base.dropFirst("https://".count)) + "#\(ref)"
+        } else {
+            resumeURL = base + "#\(ref)"
+        }
+        let safeTitle = normalizeTitle(title)
+        let markdown = "- [\(safeTitle)](\(resumeURL)) - \(ref) - \(label)\n  Ancre: `[\(ref)]`"
+        return Result(ref: ref, markdown: markdown)
+    }
+
+    private static func makeRef() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd"
+        let day = formatter.string(from: Date())
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        var suffix = ""
+        for _ in 0..<3 {
+            suffix.append(letters[Int(arc4random_uniform(UInt32(letters.count)))])
+        }
+        return "\(day)-\(suffix)"
+    }
+
+    private static func clientLabel(for url: String) -> String {
+        if url.contains("claude.ai/") || url.hasPrefix("claude://") {
+            return "Claude"
+        }
+        if url.contains("chatgpt.com/") {
+            return "ChatGPT"
+        }
+        if url.contains("perplexity.ai/") {
+            return "Perplexity"
+        }
+        return "IA"
+    }
+
+    private static func stripHash(_ value: String) -> String {
+        String(value.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+    }
+
+    private static func normalizeTitle(_ value: String) -> String {
+        let collapsed = value
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        return String(collapsed.prefix(60))
+    }
+}
+
+enum EditorPromptIndexSearch {
+    struct Result {
+        let path: String
+        let line: Int
+        let text: String
+    }
+
+    static func search(indexURL: URL, query: String) throws -> [Result] {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: indexURL.path, isDirectory: &isDir) else {
+            throw NSError(domain: "EditorPromptIndexSearch", code: 1, userInfo: [NSLocalizedDescriptionKey: "Index prompts introuvable: \(indexURL.path)"])
+        }
+        let matcher = try EditorBooleanQueryParser.parse(query)
+        let files = isDir.boolValue ? markdownLikeFiles(in: indexURL) : [indexURL]
+        var results: [Result] = []
+        for file in files {
+            let content = try String(contentsOf: file, encoding: .utf8)
+            let relative = isDir.boolValue ? file.path.replacingOccurrences(of: indexURL.path + "/", with: "") : file.lastPathComponent
+            for (idx, line) in content.components(separatedBy: "\n").enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if matcher.matches(trimmed) {
+                    results.append(Result(path: relative, line: idx + 1, text: trimmed))
+                    if results.count >= 300 { return results }
+                }
+            }
+        }
+        return results
+    }
+
+    private static func markdownLikeFiles(in root: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let allowed = Set(["md", "txt", "json", "jsonl"])
+        var output: [URL] = []
+        for case let file as URL in enumerator {
+            let path = file.path
+            if path.contains("/.git/") || path.contains("/node_modules/") || path.contains("/releases/") || path.contains("/DerivedData/") {
+                continue
+            }
+            if allowed.contains(file.pathExtension.lowercased()) {
+                output.append(file)
+            }
+        }
+        return output.sorted { $0.path < $1.path }
+    }
+}
+
+indirect enum EditorBooleanQuery {
+    case term(String)
+    case not(EditorBooleanQuery)
+    case and(EditorBooleanQuery, EditorBooleanQuery)
+    case or(EditorBooleanQuery, EditorBooleanQuery)
+
+    func matches(_ text: String) -> Bool {
+        let foldedText = Self.fold(text)
+        switch self {
+        case .term(let value):
+            return foldedText.contains(Self.fold(value))
+        case .not(let query):
+            return !query.matches(text)
+        case .and(let left, let right):
+            return left.matches(text) && right.matches(text)
+        case .or(let left, let right):
+            return left.matches(text) || right.matches(text)
+        }
+    }
+
+    private static func fold(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).lowercased()
+    }
+}
+
+enum EditorBooleanQueryParser {
+    enum Token: Equatable {
+        case word(String)
+        case and
+        case or
+        case not
+        case lparen
+        case rparen
+    }
+
+    static func parse(_ raw: String) throws -> EditorBooleanQuery {
+        let tokens = tokenize(raw)
+        guard !tokens.isEmpty else {
+            throw NSError(domain: "EditorBooleanQueryParser", code: 1, userInfo: [NSLocalizedDescriptionKey: "Recherche vide"])
+        }
+        var parser = Parser(tokens: tokens)
+        let query = try parser.parseExpression()
+        guard parser.isAtEnd else {
+            throw NSError(domain: "EditorBooleanQueryParser", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expression booléenne invalide"])
+        }
+        return query
+    }
+
+    private static func tokenize(_ raw: String) -> [Token] {
+        var tokens: [Token] = []
+        var current = ""
+        var quoted = false
+
+        func flush() {
+            let value = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            current = ""
+            guard !value.isEmpty else { return }
+            switch value.uppercased() {
+            case "AND":
+                tokens.append(.and)
+            case "OR":
+                tokens.append(.or)
+            case "NOT":
+                tokens.append(.not)
+            default:
+                tokens.append(.word(value))
+            }
+        }
+
+        for char in raw {
+            if char == "\"" {
+                if quoted {
+                    flush()
+                    quoted = false
+                } else {
+                    flush()
+                    quoted = true
+                }
+            } else if quoted {
+                current.append(char)
+            } else if char == "(" {
+                flush()
+                tokens.append(.lparen)
+            } else if char == ")" {
+                flush()
+                tokens.append(.rparen)
+            } else if char.isWhitespace {
+                flush()
+            } else {
+                current.append(char)
+            }
+        }
+        flush()
+        return insertImplicitAnd(tokens)
+    }
+
+    private static func insertImplicitAnd(_ tokens: [Token]) -> [Token] {
+        var output: [Token] = []
+        for token in tokens {
+            if let previous = output.last, needsImplicitAnd(after: previous, before: token) {
+                output.append(.and)
+            }
+            output.append(token)
+        }
+        return output
+    }
+
+    private static func needsImplicitAnd(after left: Token, before right: Token) -> Bool {
+        let leftIsValue: Bool
+        if case .word = left {
+            leftIsValue = true
+        } else {
+            leftIsValue = left == .rparen
+        }
+        let rightIsValue: Bool
+        if case .word = right {
+            rightIsValue = true
+        } else {
+            rightIsValue = right == .lparen || right == .not
+        }
+        return leftIsValue && rightIsValue
+    }
+
+    private struct Parser {
+        var tokens: [Token]
+        var index = 0
+        var isAtEnd: Bool { index >= tokens.count }
+
+        mutating func parseExpression() throws -> EditorBooleanQuery {
+            try parseOr()
+        }
+
+        mutating private func parseOr() throws -> EditorBooleanQuery {
+            var expr = try parseAnd()
+            while match(.or) {
+                expr = .or(expr, try parseAnd())
+            }
+            return expr
+        }
+
+        mutating private func parseAnd() throws -> EditorBooleanQuery {
+            var expr = try parseUnary()
+            while match(.and) {
+                expr = .and(expr, try parseUnary())
+            }
+            return expr
+        }
+
+        mutating private func parseUnary() throws -> EditorBooleanQuery {
+            if match(.not) {
+                return .not(try parseUnary())
+            }
+            return try parsePrimary()
+        }
+
+        mutating private func parsePrimary() throws -> EditorBooleanQuery {
+            if isAtEnd {
+                throw NSError(domain: "EditorBooleanQueryParser", code: 3, userInfo: [NSLocalizedDescriptionKey: "Terme manquant"])
+            }
+            let token = tokens[index]
+            index += 1
+            switch token {
+            case .word(let value):
+                return .term(value)
+            case .lparen:
+                let expr = try parseExpression()
+                guard match(.rparen) else {
+                    throw NSError(domain: "EditorBooleanQueryParser", code: 4, userInfo: [NSLocalizedDescriptionKey: "Parenthèse fermante manquante"])
+                }
+                return expr
+            default:
+                throw NSError(domain: "EditorBooleanQueryParser", code: 5, userInfo: [NSLocalizedDescriptionKey: "Terme booléen invalide"])
+            }
+        }
+
+        mutating private func match(_ token: Token) -> Bool {
+            guard !isAtEnd, tokens[index] == token else { return false }
+            index += 1
+            return true
+        }
     }
 }
 
