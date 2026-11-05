@@ -284,6 +284,32 @@ struct CaptureSource {
     var title: String?
 }
 
+struct CaptureContext {
+    var sourceURL: String?
+    var sourceTitle: String?
+    var appName: String?
+
+    var webURL: String? {
+        guard let sourceURL else {
+            return nil
+        }
+        if let url = URL(string: sourceURL), url.isFileURL { return nil }
+        if sourceURL.lowercased().hasPrefix("file://") { return nil }
+        return sourceURL
+    }
+
+    var fileURL: URL? {
+        guard let sourceURL else { return nil }
+        if let url = URL(string: sourceURL), url.isFileURL {
+            return url
+        }
+        if sourceURL.hasPrefix("/") || sourceURL.hasPrefix("~") {
+            return URL(fileURLWithPath: (sourceURL as NSString).expandingTildeInPath)
+        }
+        return nil
+    }
+}
+
 struct LLMURLMetadata {
     let title: String
     let tags: [String]
@@ -724,13 +750,18 @@ struct NoteSearchResult {
     let modifiedAt: Date
 }
 
-private func expandedVariables(_ value: String, date: Date = Date()) -> String {
+private func expandedVariables(_ value: String, date: Date = Date(), context: CaptureContext? = nil) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "fr_FR")
     func format(_ template: String) -> String {
         formatter.dateFormat = template
         return formatter.string(from: date)
     }
+    let webURL = context?.webURL ?? ""
+    let filePath = context?.fileURL?.path ?? ""
+    let source = context?.sourceURL ?? ""
+    let title = context?.sourceTitle ?? ""
+    let appName = context?.appName ?? ""
     return value
         .replacingOccurrences(of: "$datetime", with: format("yyyy-MM-dd HH:mm"))
         .replacingOccurrences(of: "$date", with: format("yyyy-MM-dd"))
@@ -738,6 +769,37 @@ private func expandedVariables(_ value: String, date: Date = Date()) -> String {
         .replacingOccurrences(of: "$time", with: format("HH:mm"))
         .replacingOccurrences(of: "$month", with: format("yyyy-MM"))
         .replacingOccurrences(of: "$year", with: format("yyyy"))
+        .replacingOccurrences(of: "$source", with: source)
+        .replacingOccurrences(of: "$url", with: webURL)
+        .replacingOccurrences(of: "$file", with: filePath)
+        .replacingOccurrences(of: "$title", with: title)
+        .replacingOccurrences(of: "$app", with: appName)
+        .replacingOccurrences(of: "$bundleId", with: Bundle.main.bundleIdentifier ?? "")
+        .replacingOccurrences(of: "$LLM", with: llmVariableValue(for: webURL.isEmpty ? source : webURL))
+}
+
+private func llmVariableValue(for source: String) -> String {
+    guard let normalized = simpleNormalizedWebURL(source),
+          let metadata = CaptureRulesStore.metadata(for: normalized) else {
+        return ""
+    }
+    return metadata.tags.joined(separator: " ")
+}
+
+private func simpleNormalizedWebURL(_ value: String) -> String? {
+    let trimmed = value
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "<>()[]{}\"'.,;"))
+    guard !trimmed.isEmpty, !trimmed.contains(" ") else { return nil }
+    let withScheme = trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")
+        ? trimmed
+        : "https://\(trimmed)"
+    guard let components = URLComponents(string: withScheme),
+          components.scheme?.hasPrefix("http") == true,
+          components.host?.contains(".") == true else {
+        return nil
+    }
+    return components.url?.absoluteString
 }
 
 private func shortcutString(from combo: KeyCombo) -> String {
@@ -4972,7 +5034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let fileURL = URL(fileURLWithPath: filename)
             let droppedText = extractTodoText(from: fileURL) ?? fileMarkdownLink(for: fileURL)
             log("openFiles:extracted:\(droppedText)")
-            sendTodo(droppedText)
+            sendTodo(droppedText, sourceURL: fileURL.absoluteString, sourceTitle: fileURL.lastPathComponent)
         }
         NSApp.reply(toOpenOrPrint: .success)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -4989,9 +5051,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if url.isFileURL {
                 let droppedText = extractTodoText(from: url) ?? fileMarkdownLink(for: url)
                 log("openURLs:file-extracted:\(droppedText)")
-                sendTodo(droppedText)
+                sendTodo(droppedText, sourceURL: url.absoluteString, sourceTitle: url.lastPathComponent)
             } else {
-                sendTodo(url.absoluteString)
+                sendTodo(url.absoluteString, sourceURL: url.absoluteString, sourceTitle: url.host)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -5422,9 +5484,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func sendTodo(_ todoText: String, shortcutSlot: ShortcutSlot? = nil, sourceURL: String? = nil, sourceTitle: String? = nil) {
         let tagSource = shortcutSlot?.tags ?? Settings.taskTag
-        guard let content = normalizedTaskContent(expandedVariables(todoText), tags: tagSource, sourceURL: sourceURL, sourceTitle: sourceTitle) else { return }
+        let context = CaptureContext(sourceURL: sourceURL, sourceTitle: sourceTitle, appName: NSWorkspace.shared.frontmostApplication?.localizedName)
+        guard let content = normalizedTaskContent(expandedVariables(todoText, context: context), tags: tagSource, sourceURL: sourceURL, sourceTitle: sourceTitle, context: context) else { return }
         log("sendTodo:\(content)")
-        let task = formattedTask(from: content, tags: tagSource, sourceURL: sourceURL, sourceTitle: sourceTitle)
+        let task = formattedTask(from: content, tags: tagSource, sourceURL: sourceURL, sourceTitle: sourceTitle, context: context)
         log("sendTodoTask:\(task)")
         if shortcutSlot?.engine == .obsidian {
             writeObsidianTask(task, shortcutSlot: shortcutSlot)
@@ -5742,9 +5805,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return content
     }
 
-    private func formattedTask(from content: String, tags: String, sourceURL: String? = nil, sourceTitle: String? = nil) -> String {
-        let expandedConfig = expandedVariables(tags)
-        let tag = normalizedTags(expandedConfig, extra: llmTags(in: [content, sourceURL].compactMap { $0 }))
+    private func formattedTask(from content: String, tags: String, sourceURL: String? = nil, sourceTitle: String? = nil, context: CaptureContext? = nil) -> String {
+        let expandedConfig = expandedVariables(tags, context: context)
+        let expandedTagConfig = expandedVariables(tagConfigForNormalization(tags), context: context)
+        let tag = normalizedTags(expandedTagConfig, extra: llmTags(in: [content, sourceURL].compactMap { $0 }))
         let prefix = captureLinePrefix(from: expandedConfig)
         let priority = capturePriority(from: expandedConfig)
         let schedule = captureSchedule(from: expandedConfig)
@@ -5764,7 +5828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var continuation = lines.dropFirst().map { line -> String in
             line.isEmpty ? ">" : "> \(stripLeadingCheckbox(line))"
         }
-        if let sourceLine = sourceContinuationLine(sourceURL, title: sourceTitle, content: content) {
+        if let sourceLine = sourceContinuationLine(sourceURL, title: sourceTitle, content: content, config: expandedConfig) {
             continuation.append(sourceLine)
         }
         let suffix = tag.isEmpty ? "" : " \(tag)"
@@ -5798,6 +5862,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
+    }
+
+    private func tagConfigForNormalization(_ config: String) -> String {
+        let sourceVariables = Set(["$source", "$url", "$file", "$title"])
+        return config
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !sourceVariables.contains($0.lowercased()) }
+            .joined(separator: ", ")
     }
 
     private func normalizedConfigText(_ config: String) -> String {
@@ -5931,22 +6004,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return tags
     }
 
-    private func sourceContinuationLine(_ sourceURL: String?, title: String? = nil, content: String) -> String? {
-        guard Settings.includeSource,
-              let sourceURL = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+    private func sourceContinuationLine(_ sourceURL: String?, title: String? = nil, content: String, config: String) -> String? {
+        guard let sourceURL = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              shouldIncludeSource(sourceURL, config: config),
               !contentAlreadyReferencesSource(content, sourceURL: sourceURL),
-              let link = markdownLinkForSourceURL(sourceURL, title: title) else {
+              let link = markdownLinkForSourceURL(sourceURL, title: title, config: config) else {
             return nil
         }
         return "> Source : \(link)"
     }
 
-    private func markdownLinkForSourceURL(_ value: String, title: String?) -> String? {
+    private func shouldIncludeSource(_ value: String, config: String) -> Bool {
+        let tokens = Set(configTokens(config))
+        let isFile = standaloneFileURL(from: value) != nil
+        if isFile {
+            if tokens.contains("!nofile") { return false }
+            if tokens.contains("!file") { return true }
+            return Settings.includeSource && Settings.includeDocumentSource
+        }
+        if tokens.contains("!noweb") { return false }
+        if tokens.contains("!web") { return true }
+        return Settings.includeSource
+    }
+
+    private func markdownLinkForSourceURL(_ value: String, title: String?, config: String) -> String? {
         if let webLink = markdownLinkForWebURL(value, title: title) {
             return webLink
         }
 
-        guard Settings.includeDocumentSource,
+        guard shouldIncludeSource(value, config: config),
               let fileURL = standaloneFileURL(from: value) else {
             return nil
         }
@@ -6006,11 +6092,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return "\(canonicalHost)\(port)\(path)\(query)"
     }
 
-    private func normalizedTaskContent(_ value: String, tags: String, sourceURL: String? = nil, sourceTitle: String? = nil) -> String? {
+    private func normalizedTaskContent(_ value: String, tags: String, sourceURL: String? = nil, sourceTitle: String? = nil, context: CaptureContext? = nil) -> String? {
         var content = stripLeadingCheckbox(value.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !content.isEmpty, content != "(null)" else { return nil }
 
-        for tag in normalizedPreferenceTags(expandedVariables(tags)) {
+        for tag in normalizedPreferenceTags(expandedVariables(tagConfigForNormalization(tags), context: context)) {
             if content == tag {
                 return nil
             }

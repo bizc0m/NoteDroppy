@@ -20,8 +20,8 @@ import UniformTypeIdentifiers
 // MARK: - Identite
 
 enum V4 {
-    static let version = "4.0"
-    static let build = "400"
+    static let version = "4.1A"
+    static let build = "411"
     static let bundleIdentifier = "local.codex.notedroppy.v4"
     static let displayName = "NoteDroppy V4"
     static let supportDirectoryName = "NoteDroppy V4"
@@ -788,6 +788,8 @@ enum SidebarSection: String, CaseIterable {
 }
 
 struct CaptureSlot {
+    static let count = 20
+
     let index: Int
     var enabled: Bool
     var shortcut: String
@@ -802,7 +804,7 @@ struct CaptureSlot {
     }
 
     static func defaults() -> [CaptureSlot] {
-        (1...10).map { index in
+        (1...count).map { index in
             let keyCode = defaultKeyCode(for: index)
             let carbonModifiers = storedUInt32(key(index, "modifiers")) ?? UInt32(controlKey | optionKey | cmdKey)
             let enabled = UserDefaults.standard.object(forKey: key(index, "enabled")) as? Bool ?? (index == 1)
@@ -825,23 +827,40 @@ struct CaptureSlot {
 
     static func parseShortcut(_ raw: String) -> (keyCode: UInt32, modifiers: UInt32)? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let digit = text.last(where: { $0 >= "0" && $0 <= "9" }) else { return nil }
+        let lower = text.lowercased()
         let keyCode: UInt32
-        switch digit {
-        case "0": keyCode = UInt32(kVK_ANSI_0)
-        case "1": keyCode = UInt32(kVK_ANSI_1)
-        case "2": keyCode = UInt32(kVK_ANSI_2)
-        case "3": keyCode = UInt32(kVK_ANSI_3)
-        case "4": keyCode = UInt32(kVK_ANSI_4)
-        case "5": keyCode = UInt32(kVK_ANSI_5)
-        case "6": keyCode = UInt32(kVK_ANSI_6)
-        case "7": keyCode = UInt32(kVK_ANSI_7)
-        case "8": keyCode = UInt32(kVK_ANSI_8)
-        case "9": keyCode = UInt32(kVK_ANSI_9)
-        default: return nil
+        if let fRange = lower.range(of: #"f(?:10|[1-9])"#, options: .regularExpression) {
+            switch String(lower[fRange]) {
+            case "f1": keyCode = UInt32(kVK_F1)
+            case "f2": keyCode = UInt32(kVK_F2)
+            case "f3": keyCode = UInt32(kVK_F3)
+            case "f4": keyCode = UInt32(kVK_F4)
+            case "f5": keyCode = UInt32(kVK_F5)
+            case "f6": keyCode = UInt32(kVK_F6)
+            case "f7": keyCode = UInt32(kVK_F7)
+            case "f8": keyCode = UInt32(kVK_F8)
+            case "f9": keyCode = UInt32(kVK_F9)
+            case "f10": keyCode = UInt32(kVK_F10)
+            default: return nil
+            }
+        } else if let digit = text.last(where: { $0 >= "0" && $0 <= "9" }) {
+            switch digit {
+            case "0": keyCode = UInt32(kVK_ANSI_0)
+            case "1": keyCode = UInt32(kVK_ANSI_1)
+            case "2": keyCode = UInt32(kVK_ANSI_2)
+            case "3": keyCode = UInt32(kVK_ANSI_3)
+            case "4": keyCode = UInt32(kVK_ANSI_4)
+            case "5": keyCode = UInt32(kVK_ANSI_5)
+            case "6": keyCode = UInt32(kVK_ANSI_6)
+            case "7": keyCode = UInt32(kVK_ANSI_7)
+            case "8": keyCode = UInt32(kVK_ANSI_8)
+            case "9": keyCode = UInt32(kVK_ANSI_9)
+            default: return nil
+            }
+        } else {
+            return nil
         }
 
-        let lower = text.lowercased()
         var modifiers: UInt32 = 0
         if text.contains("⌃") || text.contains("^") || lower.contains("ctrl") || lower.contains("control") {
             modifiers |= UInt32(controlKey)
@@ -883,7 +902,17 @@ struct CaptureSlot {
         case 7: return UInt32(kVK_ANSI_7)
         case 8: return UInt32(kVK_ANSI_8)
         case 9: return UInt32(kVK_ANSI_9)
-        default: return UInt32(kVK_ANSI_0)
+        case 10: return UInt32(kVK_ANSI_0)
+        case 11: return UInt32(kVK_F1)
+        case 12: return UInt32(kVK_F2)
+        case 13: return UInt32(kVK_F3)
+        case 14: return UInt32(kVK_F4)
+        case 15: return UInt32(kVK_F5)
+        case 16: return UInt32(kVK_F6)
+        case 17: return UInt32(kVK_F7)
+        case 18: return UInt32(kVK_F8)
+        case 19: return UInt32(kVK_F9)
+        default: return UInt32(kVK_F10)
         }
     }
 
@@ -904,6 +933,16 @@ struct CaptureSlot {
         case kVK_ANSI_7: parts.append("7")
         case kVK_ANSI_8: parts.append("8")
         case kVK_ANSI_9: parts.append("9")
+        case kVK_F1: parts.append("F1")
+        case kVK_F2: parts.append("F2")
+        case kVK_F3: parts.append("F3")
+        case kVK_F4: parts.append("F4")
+        case kVK_F5: parts.append("F5")
+        case kVK_F6: parts.append("F6")
+        case kVK_F7: parts.append("F7")
+        case kVK_F8: parts.append("F8")
+        case kVK_F9: parts.append("F9")
+        case kVK_F10: parts.append("F10")
         default: parts.append("#\(keyCode)")
         }
         return parts.joined()
@@ -1192,7 +1231,6 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate,
     }
 
     private func buildCapturePage() -> NSView {
-        captureSlots = CaptureSlot.defaults()
         let appIcon = NSImageView()
         appIcon.image = NSApp.applicationIconImage
         appIcon.imageScaling = .scaleProportionallyUpOrDown
@@ -1213,7 +1251,41 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate,
         brand.alignment = .centerY
         brand.spacing = 20
 
-        let variables = UI.label("Variables : $date, $day, $time, $datetime, $month, $year", bold: true, size: 13, color: .systemBlue)
+        rootField.placeholderString = "Chemin du dossier NotePlan (contient Calendar/ et Notes/)"
+        rootField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        rootField.target = self
+        rootField.action = #selector(applyRootFromField)
+
+        let rootRow = NSStackView(views: [
+            UI.label("Dossier NotePlan", bold: true),
+            rootField,
+            UI.button("Choisir", symbol: "folder", target: self, action: #selector(chooseRoot)),
+            UI.button("Detecter", symbol: "scope", target: self, action: #selector(detectRoot))
+        ])
+        rootRow.orientation = .horizontal
+        rootRow.spacing = 8
+        rootField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let captureActions = NSStackView(views: [
+            UI.button("Tester a blanc", symbol: "sparkle.magnifyingglass", target: self, action: #selector(testCapture)),
+            UI.button("Ouvrir capture-rules.json", symbol: "doc.badge.gearshape", target: self, action: #selector(openCaptureRulesFile)),
+            UI.button("Recharger les regles", symbol: "arrow.clockwise", target: self, action: #selector(reloadCaptureRules)),
+            UI.button("Ouvrir NotePlan apres action", symbol: "arrow.up.forward.app", target: self, action: #selector(toggleOpenAfterAction)),
+            NSView(),
+            UI.greenButton("Capturer vers aujourd'hui", symbol: "tray.and.arrow.down.fill", target: self, action: #selector(captureToToday))
+        ])
+        captureActions.orientation = .horizontal
+        captureActions.spacing = 8
+        captureActions.distribution = .fill
+
+        let variables = UI.label("Variables capture : $date, $day, $time, $datetime, $month, $year", bold: true, size: 13, color: .systemBlue)
+        let note = UI.caption("Blade Capture : source web, source texte, source fichier, regles JSON et destination Today.")
+
+        return basePage(title: "", views: [brand, rootRow, captureActions, variables, note, statusLabel])
+    }
+
+    private func buildShortcutsPage() -> NSView {
+        captureSlots = CaptureSlot.defaults()
         let activeCount = captureSlots.filter(\.enabled).count
         let registeredCount = captureSlots.filter { $0.enabled && CaptureSlot.registrationStatus(for: $0.index) == "enregistre" }.count
         let summary = NSStackView(views: [
@@ -1229,12 +1301,11 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate,
 
         let tools = NSStackView(views: [
             UI.button("Variables", symbol: "dollarsign.circle", target: self, action: #selector(showVariables)),
-            UI.button("Source web", symbol: "safari", target: self, action: #selector(testCapture)),
-            UI.button("Source fichier", symbol: "doc", target: self, action: #selector(loadFile)),
             UI.button("Ajouter tokens", symbol: "plus.circle", target: self, action: #selector(showTokens)),
-            UI.button("Reappliquer", symbol: "arrow.clockwise", target: self, action: #selector(testCapture)),
-            NSView(),
-            UI.greenButton("Capturer", symbol: "tray.and.arrow.down.fill", target: self, action: #selector(captureToToday))
+            UI.button("Choisir une note .md", symbol: "doc.text", target: self, action: #selector(chooseShortyNote)),
+            UI.button("Lien noteplan://", symbol: "link.badge.plus", target: self, action: #selector(makeShortyFromURL)),
+            UI.button("Destination .app", symbol: "folder.badge.gearshape", target: self, action: #selector(chooseShortyDestination)),
+            UI.button("Reveler", symbol: "magnifyingglass.circle", target: self, action: #selector(revealShortyDestination))
         ])
         tools.orientation = .horizontal
         tools.spacing = 8
@@ -1277,18 +1348,13 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate,
         let tokenSummary = UI.label("$date $day $time $datetime $month $year  |  !Open !Web !NoWeb !File !NoFile  |  ! !! !!! !!!! !!!!!  |  !Demain !Weekend !SemainePro !MoisProchain !Dans6Mois", size: 11, color: .secondaryLabelColor)
         tokenSummary.lineBreakMode = .byTruncatingTail
 
-        return basePage(title: "", views: [brand, variables, summary, tools, tablePanel, legend, tokenSummary, statusLabel])
-    }
-
-    private func buildShortcutsPage() -> NSView {
-        let banner = UI.label("Accessibilite : requise pour capturer la selection depuis les raccourcis globaux.", bold: true, size: 12, color: .secondaryLabelColor)
-        let rows = NSStackView()
-        rows.orientation = .vertical
-        rows.spacing = 6
-        for slot in captureSlots {
-            rows.addArrangedSubview(shortcutRow(slot))
+        let drop = ShortyDropView(frame: .zero)
+        drop.onDrop = { [weak self] url in
+            guard let self else { return }
+            self.status(self.generateShortcut(from: url))
         }
-        return basePage(title: "Raccourcis clavier", views: [banner, rows, statusLabel])
+        let banner = UI.label("Blade Raccourcis : 20 raccourcis configurables et generation des raccourcis .app.", bold: true, size: 12, color: .secondaryLabelColor)
+        return basePage(title: "Raccourcis", views: [banner, summary, tools, tablePanel, legend, tokenSummary, drop, statusLabel])
     }
 
     private func buildSimplePage(title: String, rows: [NSView]) -> NSView {
@@ -1405,7 +1471,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate,
             page = buildCapturePage()
             label = "Capture"
         case .shortcuts:
-            page = buildShortyPage()
+            page = buildShortcutsPage()
             label = "Raccourcis"
         case .commander:
             page = buildTodayPage()
@@ -2977,8 +3043,9 @@ enum V4SelfTest {
         }
 
         check("identity.bundle", V4.bundleIdentifier == "local.codex.notedroppy.v4")
-        check("sidebar.count", SidebarSection.allCases.count == 10)
-        check("capture.slots", CaptureSlot.defaults().count == 10)
+        check("primary.tabs", PrimaryTab.commander.rawValue == 2)
+        check("capture.slots", CaptureSlot.defaults().count == CaptureSlot.count)
+        check("capture.slots.twenty", CaptureSlot.defaults().count == 20)
         check("capture.slot.keys.prefixed", CaptureSlot.key(1, "enabled").hasPrefix("v4."))
         let parsedShortcut = CaptureSlot.parseShortcut("^ alt cmd 1")
         check("capture.shortcut.parse", parsedShortcut?.keyCode == UInt32(kVK_ANSI_1) && parsedShortcut?.modifiers ?? 0 != 0)
