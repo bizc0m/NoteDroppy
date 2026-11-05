@@ -64,13 +64,10 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
         let engine: ShortcutEngine
         let destination: ShortcutDestination
     }
-    private static let outputOptions: [OutputOption] = [
-        OutputOption(title: "NotePlan Today", engine: .notePlan, destination: .today),
-        OutputOption(title: "NotePlan Note", engine: .notePlan, destination: .notePath),
-        OutputOption(title: "Markdown .md", engine: .notePlan, destination: .standard),
-        OutputOption(title: "Obsidian .md", engine: .obsidian, destination: .notePath),
-        OutputOption(title: "md / txt / ...", engine: .notePlan, destination: .standard)
-    ]
+	    private static let outputOptions: [OutputOption] = [
+	        OutputOption(title: "NotePlan Today", engine: .notePlan, destination: .today),
+	        OutputOption(title: "Markdown .md", engine: .obsidian, destination: .notePath)
+	    ]
 
     init(slot: ShortcutSlot) {
         self.index = slot.index
@@ -505,23 +502,16 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
             }
             return OutputOption(title: outputTitle(engine: option.engine, destination: validDestination), engine: option.engine, destination: validDestination)
         }
-        let fallbackEngine = ShortcutEngine.allCases.first { $0.title == enginePopup.titleOfSelectedItem } ?? .notePlan
-        let fallbackDestination = ShortcutDestination.allCases.first { $0.title == destinationPopup.titleOfSelectedItem } ?? (index == 1 ? .today : .standard)
-        let validDestination = ShortcutSlotStore.validDestination(fallbackDestination, for: index)
-        return OutputOption(title: outputTitle(engine: fallbackEngine, destination: validDestination), engine: fallbackEngine, destination: validDestination)
-    }
+	        let fallbackEngine = ShortcutEngine.allCases.first { $0.title == enginePopup.titleOfSelectedItem } ?? .notePlan
+	        if fallbackEngine == .obsidian {
+	            return OutputOption(title: "Markdown .md", engine: .obsidian, destination: .notePath)
+	        }
+	        return OutputOption(title: "NotePlan Today", engine: .notePlan, destination: .today)
+	    }
 
-    private func outputTitle(engine: ShortcutEngine, destination: ShortcutDestination) -> String {
-        if engine == .obsidian { return "Obsidian .md" }
-        switch ShortcutSlotStore.validDestination(destination, for: index) {
-        case .today:
-            return "NotePlan Today"
-        case .noteTitle, .notePath:
-            return "NotePlan Note"
-        case .standard:
-            return "Markdown .md"
-        }
-    }
+	    private func outputTitle(engine: ShortcutEngine, destination: ShortcutDestination) -> String {
+	        engine == .obsidian ? "Markdown .md" : "NotePlan Today"
+	    }
 
     private func refreshNoteFieldState() {
         let engine = selectedEngine()
@@ -534,12 +524,12 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
         targetField.isSelectable = true
         targetField.acceptsDrop = true
         searchButton.isEnabled = true
-        if engine == .obsidian {
-            folderField.placeholderString = "Vault Obsidian"
-            noteField.placeholderString = "Inbox/Captures.md"
-            if targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || targetField.stringValue == "Raccourci standard" || targetField.stringValue == "Aujourd'hui NotePlan" {
-                applyTargetDisplay(targetDisplay(for: destination, folder: folderField.stringValue, note: noteField.stringValue))
-            }
+	        if engine == .obsidian {
+	            folderField.placeholderString = "Dossier Markdown"
+	            noteField.placeholderString = "Inbox/Captures.md"
+	            if targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || targetField.stringValue == "Raccourci standard" || targetField.stringValue == "Aujourd'hui NotePlan" {
+	                applyTargetDisplay(targetDisplay(for: destination, folder: folderField.stringValue, note: noteField.stringValue))
+	            }
         } else if !acceptsTarget {
             folderField.placeholderString = "Dossier"
             folderField.stringValue = ""
@@ -551,12 +541,12 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
     }
 
     private func syncTargetTextIfNeeded() {
-        let engine = selectedEngine()
-        let destination = selectedDestination()
-        guard engine == .obsidian || destination.acceptsTarget else { return }
-        var value = targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value == targetDisplay(for: destination, folder: "", note: "") {
-            value = ""
+	        let engine = selectedEngine()
+	        let destination = selectedDestination()
+	        guard engine == .obsidian else { return }
+	        var value = targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+	        if value == targetDisplay(for: destination, folder: "", note: "") {
+	            value = ""
             targetField.stringValue = ""
         }
         guard !value.isEmpty else {
@@ -565,13 +555,7 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
             return
         }
 
-        if engine == .notePlan && destination == .noteTitle {
-            folderField.stringValue = ""
-            noteField.stringValue = value
-            return
-        }
-
-        let clean = value.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+	        let clean = value.trimmingCharacters(in: CharacterSet(charactersIn: " "))
         if clean.hasSuffix("/") {
             folderField.stringValue = clean.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
             noteField.stringValue = ""
@@ -584,12 +568,13 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
         noteField.stringValue = url.lastPathComponent
     }
 
-    func applyDroppedPath(relativePath: String, isDirectory: Bool) {
-        destinationPopup.selectItem(withTitle: ShortcutDestination.notePath.title)
-        outputPopup.selectItem(withTitle: outputTitle(engine: selectedEngine(), destination: .notePath))
-        if isDirectory {
-            folderField.stringValue = relativePath
-            noteField.stringValue = ""
+	    func applyDroppedPath(relativePath: String, isDirectory: Bool) {
+	        enginePopup.selectItem(withTitle: ShortcutEngine.obsidian.title)
+	        destinationPopup.selectItem(withTitle: ShortcutDestination.notePath.title)
+	        outputPopup.selectItem(withTitle: "Markdown .md")
+	        if isDirectory {
+	            folderField.stringValue = relativePath
+	            noteField.stringValue = ""
             targetField.stringValue = relativePath.isEmpty ? "Déposer une note .md ici" : "\(relativePath)/"
         } else {
             let url = URL(fileURLWithPath: relativePath)
@@ -622,29 +607,21 @@ final class ShortcutSlotRow: NSObject, NSTextFieldDelegate {
     }
 
     private func targetDisplay(for destination: ShortcutDestination, folder: String, note: String) -> String {
-        if selectedEngine() == .obsidian {
-            let cleanVault = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanNote = note.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
-            if cleanVault.isEmpty && cleanNote.isEmpty { return "Vault Obsidian + note .md" }
-            if cleanNote.isEmpty { return cleanVault }
-            return cleanNote
-        }
-        if destination == .standard { return "Raccourci standard" }
-        if destination == .today { return "Aujourd'hui NotePlan" }
-        let cleanFolder = folder.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
-        let cleanNote = note.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
-        if cleanFolder.isEmpty && cleanNote.isEmpty { return "Déposer depuis Finder une note .md, ou coller un lien NotePlan" }
-        if cleanFolder.isEmpty { return cleanNote }
-        if cleanNote.isEmpty { return "\(cleanFolder)/" }
-        return "\(cleanFolder)/\(cleanNote)"
-    }
+	        if selectedEngine() == .obsidian {
+	            let cleanVault = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+	            let cleanNote = note.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+	            if cleanVault.isEmpty && cleanNote.isEmpty { return "Déposer un fichier Markdown .md" }
+	            if cleanNote.isEmpty { return cleanVault }
+	            if cleanVault.isEmpty { return cleanNote }
+	            return "\(cleanVault)/\(cleanNote)"
+	        }
+	        return "Aujourd'hui NotePlan"
+	    }
 
-    private func placeholder(for destination: ShortcutDestination) -> String {
-        switch destination {
-        case .standard: return "Raccourci standard"
-        case .today: return "noteDate=today"
-        case .noteTitle: return "Titre NotePlan"
-        case .notePath: return "Note.md ou Sous-dossier/Note.md"
-        }
-    }
+	    private func placeholder(for destination: ShortcutDestination) -> String {
+	        switch destination {
+	        case .today: return "noteDate=today"
+	        case .standard, .noteTitle, .notePath: return "Fichier Markdown .md"
+	        }
+	    }
 }

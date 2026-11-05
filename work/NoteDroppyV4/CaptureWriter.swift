@@ -81,7 +81,7 @@ private func sendTodoViaXCallback(task: String, shortcutSlot: ShortcutSlot?) {
     }
 }
 
-// MARK: - ObsidianWriter
+// MARK: - MarkdownWriter
 
 func writeObsidianTask(_ task: String, shortcutSlot: ShortcutSlot?) {
     guard let shortcutSlot else { return }
@@ -90,13 +90,13 @@ func writeObsidianTask(_ task: String, shortcutSlot: ShortcutSlot?) {
     let fileURL: URL
     if note.hasPrefix("/") {
         fileURL = URL(fileURLWithPath: note)
-    } else if folder.hasPrefix("/") {
-        fileURL = URL(fileURLWithPath: folder).appendingPathComponent(note)
-    } else {
-        Log.write("obsidian:error:no-absolute-target")
-        NSSound.beep()
-        return
-    }
+	    } else if folder.hasPrefix("/") {
+	        fileURL = URL(fileURLWithPath: folder).appendingPathComponent(note)
+	    } else {
+	        Log.write("markdown:error:no-absolute-target")
+	        NSSound.beep()
+	        return
+	    }
 
     let finalURL = fileURL.pathExtension.isEmpty ? fileURL.appendingPathExtension("md") : fileURL
     do {
@@ -119,14 +119,14 @@ func writeObsidianTask(_ task: String, shortcutSlot: ShortcutSlot?) {
         } else {
             try Data(payload.utf8).write(to: finalURL, options: .atomic)
         }
-        Log.write("obsidian:write:\(finalURL.path)")
-        if ShortcutSlotStore.openNote {
-            NSWorkspace.shared.open(finalURL)
-        }
-    } catch {
-        Log.write("obsidian:error:\(error.localizedDescription)")
-        NSSound.beep()
-    }
+	        Log.write("markdown:write:\(finalURL.path)")
+	        if ShortcutSlotStore.openNote {
+	            NSWorkspace.shared.open(finalURL)
+	        }
+	    } catch {
+	        Log.write("markdown:error:\(error.localizedDescription)")
+	        NSSound.beep()
+	    }
 }
 
 // MARK: - NotePlanWriter (ecriture par section, x-callback, resolution de cible)

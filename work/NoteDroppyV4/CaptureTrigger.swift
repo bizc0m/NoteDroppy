@@ -83,14 +83,12 @@ enum CaptureTrigger {
             NSSound.beep()
             return
         }
-        let accessibilityTrusted = isAccessibilityTrusted(prompt: false)
-        if !accessibilityTrusted {
-            Log.write("shortcut:accessibility-not-trusted:clipboard-only")
+        guard isAccessibilityTrusted(prompt: false) else {
+            Log.write("shortcut:accessibility-required:no-selection-capture")
             _ = isAccessibilityTrusted(prompt: true)
+            NSSound.beep()
+            return
         }
-        let pageSource = sourceWebPage(for: frontmostApplication)
-        let documentSource = accessibilityTrusted ? sourceDocumentFileURL(for: frontmostApplication) : nil
-
         let pasteboard = NSPasteboard.general
         let snapshot = ClipboardSnapshot(pasteboard: pasteboard)
         let previousChangeCount = pasteboard.changeCount
@@ -100,33 +98,23 @@ enum CaptureTrigger {
             return
         }
 
-        waitForCopiedText(pasteboard: pasteboard, previousChangeCount: previousChangeCount, attemptsRemaining: 30) { text, pastedSourceURL in
+        waitForCopiedText(pasteboard: pasteboard, previousChangeCount: previousChangeCount, attemptsRemaining: 12) { text, pastedSourceURL in
             defer { snapshot.restore(to: pasteboard) }
             let clipboardText = text.flatMap { normalizedTodoText($0) }
-            let axText = accessibilityTrusted
-                ? selectedTextFromAccessibility().flatMap { normalizedTodoText($0) }
-                : nil
+            let axText = selectedTextFromAccessibility().flatMap { normalizedTodoText($0) }
             if let normalized = bestShortcutText(clipboardText: clipboardText, axText: axText) {
                 Log.write("shortcut:text:\(normalized)")
-                let source = pastedSourceURL.map { CaptureSource(url: $0, title: pageSource?.title) } ?? pageSource ?? documentSource
                 sendTodo(
                     normalized,
                     shortcutSlot: slot,
-                    sourceURL: source?.url,
-                    sourceTitle: source?.title,
+                    sourceURL: pastedSourceURL,
+                    sourceTitle: nil,
                     sourceAppName: frontmostApplication?.localizedName,
                     sourceBundleId: frontmostApplication?.bundleIdentifier
                 )
                 return
             }
             Log.write("shortcut:no-selected-text")
-            if !accessibilityTrusted {
-                // Original ouvrait la fenetre Reglages ici (Accessibilite
-                // pas autorisee -> montrer comment l'accorder). Pas encore
-                // de fenetre equivalente en V4 -- a relier une fois le
-                // tableau de slots assemble dans une fenetre.
-                Log.write("shortcut:accessibility-not-trusted:no-settings-window-yet")
-            }
         }
     }
 }
@@ -137,9 +125,7 @@ private func bestShortcutText(clipboardText: String?, axText: String?) -> String
     if clipboardText == axText { return clipboardText }
     if clipboardText.hasSuffix(axText) { return axText }
     if axText.hasSuffix(clipboardText) { return clipboardText }
-    if clipboardText.contains(axText) { return axText }
-    if axText.contains(clipboardText) { return clipboardText }
-    return axText
+    return clipboardText
 }
 
 private func selectedTextFromAccessibility() -> String? {
@@ -275,29 +261,10 @@ private func waitForCopiedText(
     pasteboard: NSPasteboard,
     previousChangeCount: Int,
     attemptsRemaining: Int,
-    attemptedAppleScriptFallback: Bool = false,
     completion: @escaping (String?, String?) -> Void
 ) {
     if pasteboard.changeCount != previousChangeCount {
         completion(pasteboard.string(forType: .string), sourceWebURL(from: pasteboard))
-        return
-    }
-    if attemptsRemaining == 15, !attemptedAppleScriptFallback {
-        Log.write("shortcut:copy-applescript-fallback:start")
-        if postCopyShortcutViaSystemEvents() {
-            Log.write("shortcut:copy-applescript-fallback:posted")
-        } else {
-            Log.write("shortcut:copy-applescript-fallback:failed")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            waitForCopiedText(
-                pasteboard: pasteboard,
-                previousChangeCount: previousChangeCount,
-                attemptsRemaining: attemptsRemaining - 1,
-                attemptedAppleScriptFallback: true,
-                completion: completion
-            )
-        }
         return
     }
     guard attemptsRemaining > 0 else {
@@ -310,7 +277,6 @@ private func waitForCopiedText(
             pasteboard: pasteboard,
             previousChangeCount: previousChangeCount,
             attemptsRemaining: attemptsRemaining - 1,
-            attemptedAppleScriptFallback: attemptedAppleScriptFallback,
             completion: completion
         )
     }

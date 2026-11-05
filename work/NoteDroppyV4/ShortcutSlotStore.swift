@@ -39,13 +39,13 @@ enum ShortcutEngine: String, CaseIterable, Codable {
     case notePlan
     case obsidian
 
-    var title: String {
-        switch self {
-        case .notePlan: return "NotePlan"
-        case .obsidian: return "Obsidian beta"
-        }
-    }
-}
+	    var title: String {
+	        switch self {
+	        case .notePlan: return "NotePlan"
+	        case .obsidian: return "Markdown .md"
+	        }
+	    }
+	}
 
 enum ShortcutDestination: String, CaseIterable {
     case standard
@@ -424,13 +424,13 @@ enum ShortcutSlotStore {
         (1...shortcutSlotCount).map { shortcutSlot($0) }
     }
 
-    static func destinations(forShortcut index: Int) -> [ShortcutDestination] {
-        index == 1 ? ShortcutDestination.allCases : ShortcutDestination.allCases.filter { $0 != .today }
-    }
+	    static func destinations(forShortcut index: Int) -> [ShortcutDestination] {
+	        [.today, .notePath]
+	    }
 
-    static func validDestination(_ destination: ShortcutDestination, for index: Int) -> ShortcutDestination {
-        index == 1 || destination != .today ? destination : .standard
-    }
+	    static func validDestination(_ destination: ShortcutDestination, for index: Int) -> ShortcutDestination {
+	        destination == .notePath ? .notePath : .today
+	    }
 
     static func defaultShortcutCombo(_ index: Int) -> KeyCombo {
         let codes: [UInt32] = [

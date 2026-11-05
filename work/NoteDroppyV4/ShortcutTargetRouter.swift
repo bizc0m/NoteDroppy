@@ -36,15 +36,19 @@ final class ShortcutTargetRouter {
         onStatus?(message)
     }
 
-    func applyDroppedTarget(_ target: ShortcutTarget, to row: ShortcutSlotRow) -> Bool {
-        Log.write("shortcut-drop:apply-target:slot:\(row.index):url:\(target.url?.absoluteString ?? "-"):text:\(target.rawText ?? "-")")
-        if obsidianURL(from: target) != nil {
-            row.setEngine(.obsidian)
-            return applyDroppedObsidianTarget(target, to: row)
-        }
+	    func applyDroppedTarget(_ target: ShortcutTarget, to row: ShortcutSlotRow) -> Bool {
+	        Log.write("shortcut-drop:apply-target:slot:\(row.index):url:\(target.url?.absoluteString ?? "-"):text:\(target.rawText ?? "-")")
+	        if obsidianURL(from: target) != nil {
+	            row.setEngine(.obsidian)
+	            return applyDroppedObsidianTarget(target, to: row)
+	        }
+	        if let url = target.url, url.isFileURL {
+	            row.setEngine(.obsidian)
+	            return applyDroppedObsidianTarget(target, to: row)
+	        }
 
-        if row.slot.engine == .obsidian {
-            return applyDroppedObsidianTarget(target, to: row)
+	        if row.slot.engine == .obsidian {
+	            return applyDroppedObsidianTarget(target, to: row)
         }
 
         guard let root = ShortcutSlotStore.selectedNotesRoot() else {
@@ -114,15 +118,15 @@ final class ShortcutTargetRouter {
            let parsed = obsidianTarget(from: obsidianURL) {
             row.applyDroppedObsidianURI(vault: parsed.vault, note: parsed.note)
             persist(row)
-            status("Cible Obsidian enregistrée : \(parsed.note)")
-            return true
-        }
+	            status("Cible Markdown enregistrée : \(parsed.note)")
+	            return true
+	        }
 
-        guard let url = target.url, url.isFileURL else {
-            status("Pour Obsidian, dépose une note .md, un dossier, ou un lien obsidian://.")
-            NSSound.beep()
-            return false
-        }
+	        guard let url = target.url, url.isFileURL else {
+	            status("Dépose une note .md ou un dossier Markdown.")
+	            NSSound.beep()
+	            return false
+	        }
 
         let fileURL = url.standardizedFileURL
         var isDirectory: ObjCBool = false
@@ -130,19 +134,19 @@ final class ShortcutTargetRouter {
             status("Fichier introuvable : \(fileURL.path)")
             NSSound.beep()
             return false
-        }
+	        }
 
-        if !isDirectory.boolValue, fileURL.pathExtension.lowercased() != "md" {
-            status("Pour Obsidian, dépose une note .md ou un dossier.")
-            NSSound.beep()
-            return false
-        }
+	        if !isDirectory.boolValue, fileURL.pathExtension.lowercased() != "md" {
+	            status("Dépose une note .md ou un dossier Markdown.")
+	            NSSound.beep()
+	            return false
+	        }
 
-        row.applyDroppedPath(relativePath: fileURL.path, isDirectory: isDirectory.boolValue)
-        persist(row)
-        status("Cible Obsidian enregistrée : \(fileURL.path)")
-        return true
-    }
+	        row.applyDroppedPath(relativePath: fileURL.path, isDirectory: isDirectory.boolValue)
+	        persist(row)
+	        status("Cible Markdown enregistrée : \(fileURL.path)")
+	        return true
+	    }
 
     private func obsidianURL(from target: ShortcutTarget) -> URL? {
         if let url = target.url, url.scheme?.lowercased() == "obsidian" {
