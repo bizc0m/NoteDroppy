@@ -242,3 +242,11 @@ Pour le texte sélectionné, utiliser:
 - le raccourci global quand le Service n'est pas disponible.
 
 Le raccourci global est volontairement ignoré quand NoteDroppy, Réglages Système ou une alerte système est au premier plan, afin d'éviter d'envoyer le texte des réglages au lieu de la sélection cible.
+
+## Guide des interfaces
+
+Repérer le lien de téléchargement, puis vérifier les indications de version et de sécurité.
+
+![Consulter la distribution macOS](docs/screenshots/docs/consulter-la-distribution-macos-b04b38.png)
+
+[Consulter le guide · 1 vue](docs/guide-interfaces.md)
